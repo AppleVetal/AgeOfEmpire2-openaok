@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <vector>
 #include "core/Cliffs.h"
+#include "core/Worldcraft.h"
 #include "ecs/Fog.h"
 #include "ecs/Navigation.h"
 #include "ecs/Players.h"
@@ -276,6 +277,8 @@ namespace ECS::earthworks
   {
     if (player == Core::PLAYER_GAIA || player >= Core::kMaxPlayers || !Core::isEarthwork(kind) ||
         !grid.InBounds(x, y) || !Vision::Explored(registry, player, x, y)) return false;
+    const auto& options = registry.ctx().get<Core::GameSetup>().m_worldOptions;
+    if (!Core::worldcraft::isWorkEnabled(options, kind)) return false;
     const auto& tile = grid.GetTile(x, y);
     if (tile.elevation < Physics::earthworkMinLevel || tile.elevation > Physics::earthworkMaxLevel) return false;
     if (kind == WorldJobKind::RestoreGround && tile.earthwork == Physics::Earthwork::None) return false;
@@ -300,7 +303,16 @@ namespace ECS::earthworks
     job.kind = kind; job.tileX = x; job.tileY = y;
     job.rise = std::max(1, levels); job.targetElevation = targetLevel(tile, kind, levels);
     for (const auto& cell : plan(grid, job, fixed))
+    {
       if (!Vision::Explored(registry, player, cell.x, cell.y)) return false;
+      const auto& ground = grid.GetTile(cell.x, cell.y);
+      const bool hasWaterwork = ground.earthwork == Physics::Earthwork::Channel ||
+        ground.earthwork == Physics::Earthwork::Lake || ground.earthwork == Physics::Earthwork::River ||
+        ground.earthwork == Physics::Earthwork::WaterMoat;
+      if (kind == WorldJobKind::RestoreGround && !(hasWaterwork ? options.m_enableWater : options.m_enableTerrain)) return false;
+      if (!options.m_enableWater && (isWater(ground.terrain) ||
+          (kind == WorldJobKind::RestoreGround && isWater(ground.originalTerrain)))) return false;
+    }
     return true;
   }
 

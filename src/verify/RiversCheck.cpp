@@ -196,7 +196,7 @@ namespace Verify
         if (buttons[i].kind == UI::CommandKind::WaterWidth) ++widths;
         if (buttons[i].kind == UI::CommandKind::Earthwork && !UI::CommandHelp(sim, buttons[i]).empty()) ++works;
       }
-      if (widths != 3 || works != 6) return "incomplete waterwork menu";
+      if (widths != 3 || works != 10) return "incomplete waterwork menu";
       UI::OpenBuildMenu(sim, 0);
       Core::WorldJobCommand single{crew, WorldJobKind::DigRiver, x, y, false, 2};
       if (ECS::world_jobs::order(registry, grid, single)) return "foreign water order accepted";

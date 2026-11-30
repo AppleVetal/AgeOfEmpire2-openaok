@@ -1,6 +1,23 @@
 [Russian version](README_ru.txt)
 
-Worldcraft 0.4.0 — villagers create forests, mountains, treants, flowing rivers, and water moats
+Worldcraft 0.5.1 — villagers create forests, mountains, treants, flowing rivers, and water moats
+
+Random-map setup (0.5.1)
+  On the player selection screen, set 0–100 Gorynyches, treants and Trojan
+  horses of each type across the entire map. Zero disables initial spawning,
+  not villager construction. Defaults: 10/10/0. Scroll open lists with the wheel.
+  Units need suitable free land; crowded maps may have fewer placements.
+  Terrain modification and water modification are independent, enabled by
+  default. Terrain: mountains and dry moats. Water: shallow ditches, lakes,
+  rivers and water moats. Restoration requires the corresponding option.
+  Natural water remains when water modification is disabled. The host chooses
+  these options in multiplayer. Saves and recordings preserve all five settings.
+  Labels follow the saved or explicitly selected Worldcraft language.
+  Neutral Trojan horses join a nearby villager or soldier permanently and use
+  2 population slots, even above capacity. Opponents cannot reclaim by proximity.
+  Version 0.5.1 was built and checked locally: 129/132 full-suite checks passed;
+three existing AI/missing-DEMO.SCN failures remain. After the contrast fix,
+all 11 focused checks passed; Russian and English setup screens were inspected.
 
 Controls
   Select one or more villagers. In the second panel row:
@@ -49,26 +66,27 @@ Walking Tree
   A treant is not a wood resource. Canceling before completion refunds the unused
   fraction of wood and gold. Common infantry combat upgrades apply to it;
   growing costs are defined separately in the mod settings.
-  Each new random map places 10 peaceful wild treants on land away from starting bases.
+  By default, each new random map places 10 peaceful wild treants on land away from starting bases.
   They wander slowly and provide no resources when gathered.
   Bring your villager or fighter within 3 tiles: the nearest unit tames
   the treant for free. Equal distances use a stable unit order that is the same
   for every network participant.
   Once tamed, it is a normal fighter; enemy units cannot claim it by approaching.
   It uses 3 population slots even above the limit.
-  Count and distances are set by wild_count, wild_start_distance, and tame_radius
-  in treeman/unit.json. Treants are not added to existing scenarios.
+  Counts are selected before starting. Distances use wild_start_distance and
+  tame_radius in treeman/unit.json. Treants are not added to existing scenarios.
   Rules are in treeman/unit.json; artwork is in a separate walking-tree.drs.
   Text is in strings.en.json and strings.ru.json.
   For multiplayer, participants need matching builds and the full Worldcraft package.
-  This branch uses simulation revision 6 and save format 16;
+  This branch uses simulation revision 11 and save format 19;
   saves and replays from the previous revision are incompatible.
 
 Mountains, dry moats, ditches, lakes, and terrain restoration
   The fourth button in the second row opens the earthworks panel.
   The first three buttons choose height: hill (4), mountain (12), tall mountain (18).
   Mountain is selected by default, roughly as tall as a tower or castle.
-  Next are line/area pairs: mountain, dry moat, restoration, ditch, lake.
+  Next are line/area pairs: mountain, dry moat and restoration.
+  Shallow ditches and lakes are in the waterworks menu.
   The last two buttons cancel unfinished work and return to the normal panel.
   Each selected mountain tile automatically gets slopes up to six tiles wide;
   they are included in the cost. An area creates a shared summit.
@@ -127,8 +145,8 @@ Interface language
 Rivers and water moats
   The villager's second button in the third row opens waterworks.
   The top row sets line width: 1, 3, or 5 tiles (default 3).
-  Second row: river line, river area, water moat line, moat area.
-  Bottom row: restoration line, restoration area, cancel, and back.
+  Line/area pairs follow: river, water moat, shallow ditch, lake and restoration.
+  The final two buttons cancel work and go back.
   Lines expand to both sides with square ends. Diagonal tiles connect along edges.
   Area size is the dragged rectangle; selected width has no effect on it.
   The 256 limit includes the full width; an order exceeding it is rejected entirely.
@@ -150,11 +168,11 @@ Rivers and water moats
   Changes behind fog of war remain hidden until the site is explored again.
 
 Formats
-  Simulation revision 10, network protocol 9, saves 18, replays AOKCREC7.
+  Simulation revision 11, network protocol 10, saves 19, replays AOKCREC8.
   Saves and replays from the previous build are not automatically migrated.
 
 Gorynych
-  Each new random map starts with 10 peaceful neutral Gorynych dragons.
+  By default, each new random map starts with 10 peaceful neutral Gorynych dragons.
   Bring a villager or fighter within 3 tiles: Gorynych permanently joins
   the player and uses 5 population slots. Approaching cannot claim it again.
   A villager raises Gorynych with the dragon button in the bottom command row:

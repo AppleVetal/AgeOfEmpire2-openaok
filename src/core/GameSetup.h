@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <cstdint>
 #include <string>
 
@@ -77,7 +77,21 @@ constexpr int kPopulationLimits[] = {25,  50,  75,  100, 125, 150, 175, 200, 250
                                      350, 400, 450, 500, 600, 700, 800, 900, 1000};
 constexpr int kPopulationChoices = static_cast<int>(sizeof(kPopulationLimits) / sizeof(kPopulationLimits[0]));
 
+constexpr int maxWorldUnitCount = 100;
+
+// Задаёт количество нейтральных существ на всей карте и доступные изменения мира.
+struct WorldOptions
+{
+  int m_gorynychCount = 10;
+  int m_treemanCount = 10;
+  int m_trojanHorseCount = 0;
+  bool m_enableTerrain = true;
+  bool m_enableWater = true;
+};
+
+// Хранит согласованные параметры партии, игроков и новых возможностей.
 struct GameSetup {
+    WorldOptions m_worldOptions;
     uint32_t seed = 42;
     std::string map_script = "Arabia";
     // Tiles across, one of kMapSizes.

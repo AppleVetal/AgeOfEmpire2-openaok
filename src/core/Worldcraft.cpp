@@ -73,7 +73,7 @@ namespace Core::worldcraft
         throw std::runtime_error("unsupported Worldcraft language: " + language + "; expected en or ru");
       const auto manifest = read(root / "manifest.json");
       if (manifest.at("schema") != 1 || manifest.at("id") != "worldcraft" ||
-          manifest.at("version") != "0.4.0" || manifest.at("rules") != "rules.json" ||
+          manifest.at("version") != "0.5.1" || manifest.at("rules") != "rules.json" ||
           manifest.at("graphics") != "graphics.json" || manifest.at("strings") != "strings.en.json")
         throw std::runtime_error("unsupported worldcraft manifest");
       const auto allRules = read(root / "rules.json");
@@ -104,7 +104,9 @@ namespace Core::worldcraft
           "treeman_grow", "treeman_help", "treeman_population_wait",
           "transport_name", "transport_build", "transport_unload_help", "transport_help", "transport_population_wait",
           "gorynych_name", "gorynych_wild_name", "gorynych_grow", "gorynych_claimed_notice",
-          "gorynych_wild_help", "gorynych_help", "gorynych_population_wait"})
+          "gorynych_wild_help", "gorynych_help", "gorynych_population_wait",
+          "setup_gorynyches", "setup_treemen", "setup_horses", "setup_terrain", "setup_water",
+          "yes", "no", "transport_claimed_notice"})
       {
         const auto value = words.at(key).get<std::string>();
         if (value.empty() || value.size() > 4096) throw std::runtime_error(std::string("invalid text: ") + key);

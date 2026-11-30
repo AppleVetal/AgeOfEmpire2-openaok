@@ -1,4 +1,4 @@
-#include "ecs/Animals.h"
+﻿#include "ecs/Animals.h"
 #include "ecs/Nearby.h"
 #include "ecs/Navigation.h"
 
@@ -7,6 +7,7 @@
 #include "core/FixedMath.h"
 #include "core/Random.h"
 #include "core/Rules.h"
+#include "core/TrojanHorse.h"
 #include "ecs/Combat.h"
 #include "ecs/Events.h"
 #include "ecs/Players.h"
@@ -194,6 +195,10 @@ void Herd(entt::registry& registry, const Physics::Grid& grid, uint64_t tick) {
 } // namespace
 
 bool Herdable(const entt::registry& registry, entt::entity entity) {
+    const auto* identity = registry.try_get<Components::Identity>(entity);
+    const auto* owner = registry.try_get<Components::Owner>(entity);
+    if (identity != nullptr && identity->unit_id == Core::trojan_horse::unitId &&
+        owner != nullptr && owner->player_id == Core::PLAYER_GAIA) return true;
     const R::UnitRules* rules = RulesOf(registry, entity);
     return rules != nullptr && HasTask(*rules, R::TaskAction::AutoConvert);
 }

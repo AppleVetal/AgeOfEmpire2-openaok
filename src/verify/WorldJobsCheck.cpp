@@ -8,6 +8,10 @@
 #include <thread>
 #include "core/CommandQueue.h"
 #include "core/Worldcraft.h"
+#include "core/Gorynych.h"
+#include "core/Treeman.h"
+#include "core/TrojanHorse.h"
+#include "ecs/Animals.h"
 #include "ecs/Buildings.h"
 #include "ecs/Digest.h"
 #include "ecs/Fog.h"
@@ -20,6 +24,8 @@
 #include "ecs/WorldJobs.h"
 #include "ecs/Earthworks.h"
 #include "ecs/components/Health.h"
+#include "ecs/components/Grazer.h"
+#include "ecs/components/Identity.h"
 #include "ecs/components/Owner.h"
 #include "ecs/components/Resource.h"
 #include "ecs/components/Selectable.h"
@@ -225,10 +231,145 @@ namespace Verify
       return nullptr;
     }
 
+    bool sameOptions(const Core::WorldOptions& left, const Core::WorldOptions& right)
+    {
+      return left.m_gorynychCount == right.m_gorynychCount && left.m_treemanCount == right.m_treemanCount &&
+        left.m_trojanHorseCount == right.m_trojanHorseCount && left.m_enableTerrain == right.m_enableTerrain &&
+        left.m_enableWater == right.m_enableWater;
+    }
+
+    const char* worldOptions()
+    {
+      for (int mask = 0; mask < 4; ++mask)
+      {
+        auto game = setup();
+        game.m_worldOptions = {mask == 0 ? 0 : 2, mask == 0 ? 0 : 3, mask == 0 ? 0 : 4,
+          (mask & 1) != 0, (mask & 2) != 0};
+        Net::Wire::Writer packet;
+        Net::Wire::Write(packet, game);
+        Core::GameSetup decoded;
+        Net::Wire::Reader input(packet.bytes);
+        if (!Net::Wire::Read(input, decoded) || !input.Done() || !sameOptions(game.m_worldOptions, decoded.m_worldOptions))
+          return "world options changed on the wire";
+        auto truncated = packet.bytes;
+        truncated.pop_back();
+        Net::Wire::Reader shortInput(truncated);
+        if (Net::Wire::Read(shortInput, decoded)) return "truncated world options were accepted";
+
+        ECS::Simulation sim;
+        sim.Init(game);
+        auto& registry = sim.GetRegistry();
+        int counts[3] = {};
+        entt::entity horse = entt::null;
+        for (const auto entity : registry.view<const c::Identity, const c::Owner>())
+        {
+          const auto id = registry.get<c::Identity>(entity).unit_id;
+          const int index = id == Core::gorynych::wildUnitId ? 0 : id == Core::treeman::wildUnitId ? 1 :
+            id == Core::trojan_horse::unitId ? 2 : -1;
+          if (index < 0) continue;
+          ++counts[index];
+          if (registry.get<c::Owner>(entity).player_id != Core::PLAYER_GAIA)
+            return "a starting world unit belongs to a player";
+          if (index == 2) horse = entity;
+        }
+        if (counts[0] != game.m_worldOptions.m_gorynychCount || counts[1] != game.m_worldOptions.m_treemanCount ||
+            counts[2] != game.m_worldOptions.m_trojanHorseCount) return "world unit counts differ from the map-wide settings";
+
+        std::vector<uint8_t> saved;
+        ECS::Simulation restored;
+        if (!Save::Write(sim, saved) || !Save::ReadSetup(saved, decoded) ||
+            !sameOptions(game.m_worldOptions, decoded.m_worldOptions) || !Save::Read(restored, saved) ||
+            !sameOptions(game.m_worldOptions, restored.Setup().m_worldOptions) || ECS::Digest::Of(sim) != ECS::Digest::Of(restored))
+          return "world options or neutral units changed after saving";
+
+        const auto crew = workers(sim, 1);
+        for (const auto entity : registry.view<c::Selectable>()) registry.get<c::Selectable>(entity).is_selected = entity == crew.front();
+        using UI = Rendering::UIRenderer;
+        UI::OpenBuildMenu(sim, 0);
+        UI::Command buttons[UI::kCommandSlots];
+        const int buttonCount = UI::BuildCommands(sim, 1024, 768, buttons, UI::kCommandSlots);
+        bool hasTerrain = false, hasWater = false;
+        for (int i = 0; i < buttonCount; ++i)
+        {
+          if (buttons[i].kind != UI::CommandKind::SwitchPage) continue;
+          hasTerrain |= buttons[i].target_page == UI::earthworkPage;
+          hasWater |= buttons[i].target_page == UI::waterworkPage;
+        }
+        if (hasTerrain != game.m_worldOptions.m_enableTerrain || hasWater != game.m_worldOptions.m_enableWater)
+          return "disabled world menus are still offered";
+
+        int x = 0, y = 0;
+        if (!patch(sim, 1, 1, 1, x, y)) return "no patch for checking disabled world orders";
+        for (const auto kind : {Core::WorldJobKind::RaiseGround, Core::WorldJobKind::DigDitch,
+             Core::WorldJobKind::DigChannel, Core::WorldJobKind::DigLake, Core::WorldJobKind::DigRiver,
+             Core::WorldJobKind::DigWaterMoat})
+        {
+          const bool isWater = kind != Core::WorldJobKind::RaiseGround && kind != Core::WorldJobKind::DigDitch;
+          if (isWater ? game.m_worldOptions.m_enableWater : game.m_worldOptions.m_enableTerrain)
+          {
+            if (!patch(sim, 1, 1, 1, x, y, kind) ||
+                !ECS::world_jobs::order(registry, sim.GetGrid(), {crew, kind, x, y, false, 1}))
+              return "an enabled world order was rejected by the other option";
+            ECS::world_jobs::cancel(registry, sim.GetGrid(), atSite(registry, x, y), 1);
+            continue;
+          }
+          const auto before = ECS::Digest::Of(sim);
+          if (ECS::world_jobs::order(registry, sim.GetGrid(), {crew, kind, x, y, false, 1}) ||
+              ECS::earthworks::canWork(registry, sim.GetGrid(), 1, x, y, kind) || ECS::Digest::Of(sim) != before)
+            return "a disabled world order changed the simulation";
+        }
+
+        if (horse != entt::null)
+        {
+          std::vector<entt::entity> otherWild;
+          for (const auto entity : registry.view<const c::Identity, const c::Owner>())
+          {
+            const auto id = registry.get<c::Identity>(entity).unit_id;
+            if (entity != horse && (id == Core::treeman::wildUnitId || id == Core::gorynych::wildUnitId ||
+                id == Core::trojan_horse::unitId)) otherWild.push_back(entity);
+          }
+          for (const auto entity : otherWild) registry.destroy(entity);
+          auto& claimant = registry.get<c::Transform>(crew.front());
+          const auto& at = registry.get<c::Transform>(horse).position;
+          claimant.position = claimant.previous_position = {at.x + Fixed32(1), at.y};
+          const auto population = ECS::Players::Resource(*ECS::Players::Find(registry, 1), Core::Rules::Res::CurrentPopulation);
+          for (int tick = 0; tick < 16; ++tick) sim.Update(16);
+          if (registry.get<c::Owner>(horse).player_id != 1 || registry.all_of<c::Grazer>(horse) || ECS::Animals::Herdable(registry, horse))
+            return "a neutral Trojan horse cannot be claimed permanently";
+          if (ECS::Players::Resource(*ECS::Players::Find(registry, 1), Core::Rules::Res::CurrentPopulation) !=
+              population + Fixed32(Core::trojan_horse::settings().m_population))
+            return "claiming a Trojan horse counted its population incorrectly";
+        }
+      }
+      for (const int count : {-1, Core::maxWorldUnitCount + 1})
+      {
+        auto game = setup();
+        game.m_worldOptions.m_trojanHorseCount = count;
+        Net::Wire::Writer packet;
+        Net::Wire::Write(packet, game);
+        Net::Wire::Reader input(packet.bytes);
+        if (Net::Wire::Read(input, game)) return "an invalid world unit count was accepted";
+      }
+      auto game = setup();
+      game.m_worldOptions = {Core::maxWorldUnitCount, Core::maxWorldUnitCount, Core::maxWorldUnitCount, true, true};
+      Net::Wire::Writer packet;
+      Net::Wire::Write(packet, game);
+      Core::GameSetup decoded;
+      Net::Wire::Reader input(packet.bytes);
+      if (!Net::Wire::Read(input, decoded) || !sameOptions(game.m_worldOptions, decoded.m_worldOptions))
+        return "the maximum world unit count was rejected";
+      packet.bytes.back() = 2;
+      Net::Wire::Reader invalidFlag(packet.bytes);
+      if (Net::Wire::Read(invalidFlag, decoded)) return "an invalid world option flag was accepted";
+      return nullptr;
+    }
+
     const char* persistence()
     {
       ECS::Simulation sim, restored;
-      sim.Init(setup());
+      auto game = setup();
+      game.m_worldOptions = {2, 3, 4, false, true};
+      sim.Init(game);
       int x = 0, y = 0;
       if (!patch(sim, 1, 3, 3, x, y)) return "no open patch for the recorded game";
       const auto crew = workers(sim, 1);
@@ -284,6 +425,7 @@ namespace Verify
       const bool hasFile = Save::WriteRecording(recording, path.string()) && Save::ReadRecording(path.string(), read);
       std::filesystem::remove(path);
       if (!hasFile) return "the planting recording did not survive its file";
+      if (!sameOptions(game.m_worldOptions, read.setup.m_worldOptions)) return "recording lost world options";
       ECS::Simulation replay;
       replay.Init(read.setup);
       std::size_t cursor = 0, witness = 0;
@@ -438,7 +580,8 @@ namespace Verify
 
   bool CheckWorldJobs()
   {
-    const char* failure = basic();
+    const char* failure = worldOptions();
+    if (failure == nullptr) failure = basic();
     if (failure == nullptr) failure = fog();
     if (failure == nullptr) failure = persistence();
     Core::CommandQueue::Get().PopAllCommands();

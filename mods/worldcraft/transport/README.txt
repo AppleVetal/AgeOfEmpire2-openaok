@@ -46,5 +46,10 @@ The source atlas, exact prompt, and converters are kept in the neighboring
 outputs/trojan-horse-unit working folder. Original AoK assets are not included.
 
 For network play, everyone must use the same build and identical mod files.
-Simulation revision 9; saves and replays from 0.4.0 (revision 7)
-cannot be loaded in this branch. The 0.4.0 installer does not contain the transport.
+Version 0.5.1: simulation revision 11, saves 19, recordings AOKCREC8.
+Older formats are not migrated. The package includes the transport and Gorynych.
+
+Random-map setup offers 0–100 neutral horses across the entire map.
+The default is 0; villager construction remains available. Horses join a nearby
+villager or soldier and use 2 population slots, even above capacity.
+Opponents cannot reclaim them by proximity.

@@ -3,9 +3,18 @@
 #include <filesystem>
 #include <string>
 #include "core/Command.h"
+#include "core/GameSetup.h"
 
 namespace Core::worldcraft
 {
+  constexpr bool isWorkEnabled(const WorldOptions& options, WorldJobKind kind)
+  {
+    if (kind == WorldJobKind::RestoreGround) return options.m_enableTerrain || options.m_enableWater;
+    if (isWaterwork(kind) || kind == WorldJobKind::DigChannel || kind == WorldJobKind::DigLake)
+      return options.m_enableWater;
+    return !isEarthwork(kind) || options.m_enableTerrain;
+  }
+
   constexpr int siteLimit = 256;
   constexpr int workMarkerSlp(WorldJobKind kind) { return -100 - static_cast<int>(kind); }
   constexpr WorldJobKind workMarkerKind(int slp)

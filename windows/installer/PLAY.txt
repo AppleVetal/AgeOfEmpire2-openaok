@@ -1,6 +1,23 @@
 [Russian version](PLAY_ru.txt)
 
-OpenAoK Worldcraft 0.4.0
+OpenAoK Worldcraft 0.5.1
+
+Random-map setup (0.5.1)
+  On the player selection screen, set 0–100 Gorynyches, treants and Trojan
+  horses of each type across the entire map. Zero disables initial spawning,
+  not villager construction. Defaults: 10/10/0. Scroll open lists with the wheel.
+  Units need suitable free land; crowded maps may have fewer placements.
+  Terrain modification and water modification are independent, enabled by
+  default. Terrain: mountains and dry moats. Water: shallow ditches, lakes,
+  rivers and water moats. Restoration requires the corresponding option.
+  Natural water remains when water modification is disabled. The host chooses
+  these options in multiplayer. Saves and recordings preserve all five settings.
+  Labels follow the saved or explicitly selected Worldcraft language.
+  Neutral Trojan horses join a nearby villager or soldier permanently and use
+  2 population slots, even above capacity. Opponents cannot reclaim by proximity.
+  Version 0.5.1 was built and checked locally: 129/132 full-suite checks passed;
+three existing AI/missing-DEMO.SCN failures remain. After the contrast fix,
+all 11 focused checks passed; Russian and English setup screens were inspected.
 
 Launch
   Open the OpenAoK Worldcraft shortcut on the desktop or in the Start menu.
@@ -34,7 +51,8 @@ Mountains, dry moats, ditches, and lakes
   Select villagers. The fourth button in the second row opens earthworks.
   The first three buttons choose height: hill, mountain, or tall mountain.
   The default mountain is roughly as tall as a tower or castle.
-  Next come button pairs: mountain, dry moat, terrain restoration, ditch, and lake.
+  Next come button pairs: mountain, dry moat and terrain restoration.
+  Shallow ditches and lakes are in the waterworks menu.
   A row of icons selects a line; a square of icons selects a rectangular area.
   The last two buttons cancel work and return to the normal panel.
   Drag over the site. Shift queues work; the cross cancels unfinished tasks
@@ -61,14 +79,15 @@ Rivers and water moats
   River flow is shown from the line's start to its end; it does not change ship speed.
   Ships can use wide rivers. Water moats also block ships.
   Land units cannot cross either rivers or water moats.
-  The bottom menu row restores original terrain, cancels work, and exits.
+  The menu also offers shallow ditches, lakes and restoration in line/area mode.
+  The final two buttons cancel work and go back.
   Width applies to lines; drag to determine an area's size.
   On flat ground, a tile costs 10 wood and 20 seconds of work for one villager.
 
 Walking Tree
   The first button in the villager's third row grows a treant: 200 wood,
   50 gold, 60 seconds of work, and 3 population slots.
-  A new random map has 10 peaceful wild treants. Bring a unit within
+  By default, a new random map has 10 peaceful wild treants. Bring a unit within
   three tiles and the treant will join you permanently.
 
 Saves

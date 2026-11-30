@@ -21,7 +21,7 @@ the installer saves the choice, with English used when no choice is saved.
 Use --worldcraft-language ru to override it for one launch.
 
 WALKTREE_WILD is a peaceful neutral form with the same artwork.
-Every new random map starts with wild_count of these creatures.
+The random-map setup screen selects a map-wide count of 0–100 of these creatures (default 10).
 A villager or fighter approaching within tame_radius permanently turns
 the neutral treant into the player's WALKTREE combat unit.
 Taming is free and increases population by population, even above the limit;

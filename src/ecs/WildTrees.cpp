@@ -9,6 +9,7 @@
 #include "core/Random.h"
 #include "core/Treeman.h"
 #include "core/Gorynych.h"
+#include "core/TrojanHorse.h"
 #include "ecs/Combat.h"
 #include "ecs/Navigation.h"
 #include "ecs/Players.h"
@@ -43,6 +44,7 @@ namespace ECS::wild_trees
   {
     void populateKind(Simulation& simulation, int wildId, int wildCount, int startDistanceTiles, uint64_t placementSalt)
     {
+      if (wildCount == 0) return;
       auto& registry = simulation.GetRegistry();
       const auto& grid = simulation.GetGrid();
       const int width = grid.GetWidth(), height = grid.GetHeight();
@@ -106,6 +108,8 @@ namespace ECS::wild_trees
         const auto entity = Units::Spawn(registry, wildId, Core::PLAYER_GAIA, {Fixed32(x), Fixed32(y)});
         if (entity == entt::null)
           std::cerr << "[WildTrees] Cannot spawn registered wild_unit_id=" << wildId << '\n';
+        else if (wildId == Core::trojan_horse::unitId)
+          registry.emplace<c::Grazer>(entity, c::Grazer{{Fixed32(x), Fixed32(y)}});
       }
     }
 
@@ -115,8 +119,10 @@ namespace ECS::wild_trees
   {
     const auto& trees = tree::settings();
     const auto& dragons = Core::gorynych::settings();
-    populateKind(simulation, tree::wildUnitId, trees.m_wildCount, trees.m_wildStartDistance, 0x57414C4B54524545ull);
-    populateKind(simulation, Core::gorynych::wildUnitId, dragons.m_wildCount, dragons.m_wildStartDistance, 0x474F52594E594348ull);
+    const auto& options = simulation.Setup().m_worldOptions;
+    populateKind(simulation, tree::wildUnitId, options.m_treemanCount, trees.m_wildStartDistance, 0x57414C4B54524545ull);
+    populateKind(simulation, Core::gorynych::wildUnitId, options.m_gorynychCount, dragons.m_wildStartDistance, 0x474F52594E594348ull);
+    populateKind(simulation, Core::trojan_horse::unitId, options.m_trojanHorseCount, trees.m_wildStartDistance, 0x54524F4A414E484Full);
   }
 
   void adopt(entt::registry& registry)
@@ -130,13 +136,23 @@ namespace ECS::wild_trees
     claimed.clear();
     for (const auto entity : registry.view<const c::Grazer, const c::Identity, const c::Owner>())
       if ((registry.get<c::Identity>(entity).unit_id == tree::wildUnitId ||
-           registry.get<c::Identity>(entity).unit_id == Core::gorynych::wildUnitId) &&
+           registry.get<c::Identity>(entity).unit_id == Core::gorynych::wildUnitId ||
+           registry.get<c::Identity>(entity).unit_id == Core::trojan_horse::unitId) &&
           registry.get<c::Owner>(entity).player_id != Core::PLAYER_GAIA && Combat::Alive(registry, entity))
         claimed.push_back(entity);
     std::sort(claimed.begin(), claimed.end());
     for (const auto entity : claimed)
     {
       const auto player = registry.get<c::Owner>(entity).player_id;
+      if (registry.get<c::Identity>(entity).unit_id == Core::trojan_horse::unitId)
+      {
+        registry.remove<c::Grazer>(entity);
+        constexpr auto modes = Core::Rules::StorageMode::Permanent | Core::Rules::StorageMode::WhileAlive;
+        Players::Contribute(registry, Core::PLAYER_GAIA, Core::trojan_horse::unitId, modes, -1);
+        Players::Contribute(registry, player, Core::trojan_horse::unitId, modes, +1);
+        Score::UnitCreated(registry, player, Core::trojan_horse::unitId);
+        continue;
+      }
       const int unitId = registry.get<c::Identity>(entity).unit_id == tree::wildUnitId ? tree::unitId : Core::gorynych::unitId;
       Units::Become(registry, entity, unitId);
       registry.remove<c::Grazer>(entity);

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <stdexcept>
 
 #include "ai/Brain.h"
 #include "core/CommandQueue.h"
@@ -148,6 +149,10 @@ void SpawnStartingUnits(entt::registry& registry, Physics::Grid& grid,
 } // namespace
 
 void Simulation::Init(const Core::GameSetup& game) {
+    for (const int count : {game.m_worldOptions.m_gorynychCount, game.m_worldOptions.m_treemanCount,
+                           game.m_worldOptions.m_trojanHorseCount})
+      if (count < 0 || count > Core::maxWorldUnitCount)
+        throw std::invalid_argument("world unit count must be between 0 and " + std::to_string(Core::maxWorldUnitCount));
     setup = game;
     // A random map game's computer players take the colours nobody chose; a
     // scenario's seats keep the file's.
