@@ -131,7 +131,7 @@ namespace Verify
       for (int i = 0; i < count; ++i)
         if (buttons[i].kind == Rendering::UIRenderer::CommandKind::Earthwork &&
             !Rendering::UIRenderer::CommandHelp(sim, buttons[i]).empty()) ++terrainButtons;
-      if (terrainButtons != 10) return "a villager is missing earthwork line or area controls";
+      if (terrainButtons != 6) return "a villager is missing earthwork line or area controls";
       int heightButtons = 0;
       for (int i = 0; i < count; ++i)
         if (buttons[i].kind == Rendering::UIRenderer::CommandKind::EarthworkHeight && Core::isMountainHeight(buttons[i].height)) ++heightButtons;

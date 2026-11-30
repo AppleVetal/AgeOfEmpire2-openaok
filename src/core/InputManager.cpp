@@ -945,7 +945,8 @@ void InputManager::UpdateIntent(ECS::Simulation& sim, Rendering::Renderer& rende
         return;
     }
     if (identity != nullptr && gaia &&
-        (identity->unit_id == treeman::wildUnitId || identity->unit_id == gorynych::wildUnitId)) {
+        (identity->unit_id == treeman::wildUnitId || identity->unit_id == gorynych::wildUnitId ||
+         identity->unit_id == trojan_horse::unitId)) {
         Rendering::UIRenderer::setWorldUnitHint(identity->unit_id);
         return;
     }

@@ -7,6 +7,26 @@ remembers your choice for later launches. Without an installed preference,
 English is the default. `--worldcraft-language en|ru` overrides the saved choice
 for one launch. The original game keeps the language of its data.
 
+## Game setup — Worldcraft 0.5.1
+
+The player selection screen offers a map-wide count of **0–100** Gorynyches,
+Walking Trees and Trojan Horses of each type. **0 disables initial spawning**;
+villager construction remains available. Defaults: 10 dragons, 10 treants,
+0 horses. Scroll an open count list with the mouse wheel. If suitable free
+land is insufficient, fewer units may be placed. Neutral horses join a nearby
+villager or soldier permanently and use 2 population slots, even above capacity.
+
+**Terrain modification** and **water modification** are independent, both
+initially enabled. Terrain includes mountains and dry moats; water includes
+shallow ditches, lakes, rivers and water moats. Disabled commands are hidden
+and rejected by the simulation. Natural water remains on the map. Restoration
+requires the corresponding option. Settings apply to random maps, are controlled
+by the host in multiplayer, and are preserved in saves and recorded games.
+All five labels use the saved or explicitly selected Worldcraft language.
+Version 0.5.1 was built and checked locally: 129/132 full-suite checks passed;
+three existing AI/missing-DEMO.SCN failures remain. After the contrast fix,
+all 11 focused checks passed; Russian and English setup screens were inspected.
+
 ## Terrain and earthworks
 
 An extension of [OpenAoK](https://github.com/Zaydme/openaok) in C++20: villagers
@@ -14,7 +34,7 @@ plant trees individually, in a line, or across a rectangular area. Features
 include a preview while dragging, Shift queuing, shared work, resource costs,
 cancellation, growth, and normal woodcutting once the forest has grown.
 Single-player, network commands, saves, and replays are supported. In
-Worldcraft 0.5.0, villagers also create tall mountains with slopes, dig dry
+Worldcraft 0.5.1, villagers also create tall mountains with slopes, dig dry
 moats, ditches, and lakes, and restore the original terrain.
 Each task supports lines and areas; gentle slopes are traversable, while
 steep slopes and moats block movement. Three mountain heights are available.
@@ -54,7 +74,7 @@ compatibility: [transport](mods/worldcraft/transport/README.txt).
 ## Gorynych
 
 Gorynych flies over obstacles and attacks a single target with fire from
-all three heads. Each new random map starts with 10 neutral dragons that
+all three heads. By default, each new random map starts with 10 neutral dragons that
 can be tamed by approaching within 3 tiles. A villager raises Gorynych
 using the fourth button in the third row: 400 wood, 300 gold, 120 seconds,
 and 5 population slots. Parameters and artwork:
@@ -74,7 +94,7 @@ Its button is the first in the villager's third command row. It requires
 It has its own walking, attack, death, and remains animations; settings
 are in `mods/worldcraft/treeman/unit.json`.
 
-Each new random map starts with 10 neutral wild treants.
+By default, each new random map starts with 10 neutral wild treants.
 Bring a villager or fighter within three tiles: the treant joins you for
 free and becomes a normal combat unit. Enemy units can no longer win it
 over by approaching. A tamed treant uses 3 population slots even if the

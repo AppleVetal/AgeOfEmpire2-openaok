@@ -1712,8 +1712,9 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
                 command->choice = static_cast<int>(Core::PlantShape::Area);
             }
             order(kSlotCancelPlanting, CommandKind::CancelPlanting, kIconCancel, -1);
-            page_switch(9, kIconRepair, earthworkPage, -1);
-            page_switch(12, kIconRepair, waterworkPage, -1);
+            const auto& options = sim.Setup().m_worldOptions;
+            if (options.m_enableTerrain) page_switch(9, kIconRepair, earthworkPage, -1);
+            if (options.m_enableWater) page_switch(12, kIconRepair, waterworkPage, -1);
             if (auto* command = order(11, CommandKind::PlantTree, kIconRepair, -1)) {
                 command->jobKind = Core::WorldJobKind::GrowTreeman;
                 command->choice = static_cast<int>(Core::PlantShape::Line);
@@ -1754,12 +1755,12 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
                 command->jobKind = Core::WorldJobKind::DigRiver;
               }
             }
-            constexpr Core::WorldJobKind kinds[3] = {Core::WorldJobKind::DigRiver,
-              Core::WorldJobKind::DigWaterMoat, Core::WorldJobKind::RestoreGround};
-            constexpr int workSlots[6] = {6, 7, 8, 9, 11, 12};
-            for (int i = 0; i < 6; ++i)
+            constexpr Core::WorldJobKind kinds[5] = {Core::WorldJobKind::DigRiver,
+              Core::WorldJobKind::DigWaterMoat, Core::WorldJobKind::DigChannel,
+              Core::WorldJobKind::DigLake, Core::WorldJobKind::RestoreGround};
+            for (int i = 0; i < 10; ++i)
             {
-              if (auto* command = order(workSlots[i], CommandKind::Earthwork, kIconRepair, -1))
+              if (auto* command = order(i + 4, CommandKind::Earthwork, kIconRepair, -1))
               {
                 command->jobKind = kinds[i / 2];
                 command->m_width = Core::isWaterwork(command->jobKind) ? HudState().m_waterWidth : 1;
@@ -1780,10 +1781,9 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
                     command->jobKind = Core::WorldJobKind::RaiseGround;
                 }
             }
-            constexpr Core::WorldJobKind earthKinds[5] = {Core::WorldJobKind::RaiseGround,
-                Core::WorldJobKind::DigDitch, Core::WorldJobKind::RestoreGround,
-                Core::WorldJobKind::DigChannel, Core::WorldJobKind::DigLake};
-            for (int i = 0; i < 10; ++i) {
+            constexpr Core::WorldJobKind earthKinds[3] = {Core::WorldJobKind::RaiseGround,
+                Core::WorldJobKind::DigDitch, Core::WorldJobKind::RestoreGround};
+            for (int i = 0; i < 6; ++i) {
                 if (auto* command = order(i + 4, CommandKind::Earthwork, kIconRepair, -1)) {
                     command->jobKind = earthKinds[i / 2];
                     command->height = HudState().earthworkHeight;
@@ -2068,8 +2068,13 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
     }
 
     int written = 0;
+    const auto& options = sim.Setup().m_worldOptions;
     for (int i = 0; i < kCommandSlots && written < max_out; ++i) {
-        if (slots[i].icon_frame >= 0) out[written++] = slots[i];
+        const auto& command = slots[i];
+        if (command.kind == CommandKind::Earthwork && !Core::worldcraft::isWorkEnabled(options, command.jobKind)) continue;
+        if (command.kind == CommandKind::EarthworkHeight && !options.m_enableTerrain) continue;
+        if (command.kind == CommandKind::WaterWidth && !options.m_enableWater) continue;
+        if (command.icon_frame >= 0) out[written++] = command;
     }
     return written;
 }

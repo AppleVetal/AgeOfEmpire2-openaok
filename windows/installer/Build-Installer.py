@@ -86,7 +86,9 @@ def main():
         raise ValueError(f"Unexpected executable/development files: {forbidden}")
     version = json.loads((payload / "mods/worldcraft/manifest.json").read_text(encoding="utf-8"))["version"]
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    source_changes = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=repo)
     info = {"version": version, "engineCommit": commit, "engineSha256": digest(payload / "build/OpenAoK.exe"),
+            "sourceModified": bool(source_changes), "sourceDiffSha256": hashlib.sha256(source_changes).hexdigest(),
             "source": "https://github.com/AppleVetal/AgeOfEmpire2-openaok", "gameData": "local user copy",
             "developmentToolsRequired": False, "installerCompiler": subprocess.check_output([str(nsis), "/VERSION"], text=True).strip()}
     (payload / "INSTALLATION.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")

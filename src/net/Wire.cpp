@@ -375,6 +375,11 @@ void Write(Writer& out, const Core::GameSetup& setup) {
     out.Text(setup.scenario);
     out.I32(setup.scenario_entry);
     for (int seat = 0; seat < Core::kMaxPlayers; ++seat) out.I32(setup.players[seat].starting_age);
+    out.I32(setup.m_worldOptions.m_gorynychCount);
+    out.I32(setup.m_worldOptions.m_treemanCount);
+    out.I32(setup.m_worldOptions.m_trojanHorseCount);
+    out.U8(setup.m_worldOptions.m_enableTerrain ? 1 : 0);
+    out.U8(setup.m_worldOptions.m_enableWater ? 1 : 0);
 }
 
 bool Read(Reader& in, Core::GameSetup& setup) {
@@ -410,6 +415,16 @@ bool Read(Reader& in, Core::GameSetup& setup) {
     setup.scenario = in.Text();
     setup.scenario_entry = in.I32();
     for (int seat = 0; seat < Core::kMaxPlayers; ++seat) setup.players[seat].starting_age = in.I32();
+    auto& options = setup.m_worldOptions;
+    options.m_gorynychCount = in.I32();
+    options.m_treemanCount = in.I32();
+    options.m_trojanHorseCount = in.I32();
+    const auto enableTerrain = in.U8(), enableWater = in.U8();
+    options.m_enableTerrain = enableTerrain != 0;
+    options.m_enableWater = enableWater != 0;
+    for (const int count : {options.m_gorynychCount, options.m_treemanCount, options.m_trojanHorseCount})
+      if (count < 0 || count > Core::maxWorldUnitCount) in.ok = false;
+    if (enableTerrain > 1 || enableWater > 1) in.ok = false;
     return in.ok;
 }
 

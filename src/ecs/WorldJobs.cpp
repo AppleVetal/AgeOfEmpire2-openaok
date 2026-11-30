@@ -120,6 +120,7 @@ namespace ECS::world_jobs
 
   bool order(entt::registry& registry, Physics::Grid& grid, const Core::WorldJobCommand& command, int levels)
   {
+    if (!Core::worldcraft::isWorkEnabled(registry.ctx().get<Core::GameSetup>().m_worldOptions, command.kind)) return false;
     if (!Core::isMountainHeight(command.height) || command.m_flowDirection > 8 ||
         (command.kind != Core::WorldJobKind::DigRiver && command.m_flowDirection != 0)) return false;
     if (levels == 0) levels = command.kind == Core::WorldJobKind::RaiseGround ? command.height : 1;

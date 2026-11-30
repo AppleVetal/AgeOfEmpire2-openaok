@@ -1,4 +1,4 @@
-#include "Setup.h"
+﻿#include "Setup.h"
 
 #include "TechTree.h"
 #include "audio/InterfaceSounds.h"
@@ -6,6 +6,7 @@
 #include "core/ConfigManager.h"
 #include "core/Profile.h"
 #include "core/Strings.h"
+#include "core/Worldcraft.h"
 #include "hal/Audio.h"
 #include "hal/GraphicCache.h"
 #include "hal/Net.h"
@@ -55,6 +56,7 @@ struct PlayerRow {
     DropDown team;
 };
 
+// Хранит виджеты настройки партии, выбора игроков и сетевого лобби.
 struct Setup {
     Theme theme;
     Theme dialog;   // maindlg2, for the lobby's messages
@@ -66,6 +68,8 @@ struct Setup {
     // row under Victory, each shown for its own.
     DropDown time, score;
     CheckBox team_together, lock_teams, all_techs, record;
+    DropDown m_gorynychCount, m_treemanCount, m_trojanHorseCount;
+    CheckBox m_enableTerrain, m_enableWater;
     Button start, cancel, reset, tech_tree;
 
     // The lobby of a network game.
@@ -96,7 +100,7 @@ constexpr int kSettingLabelRight = 608;
 constexpr int kSettingX = 615;
 constexpr int kSettingW = 166;
 constexpr int kSettingH = 21;
-constexpr int kSettingRows[] = {88, 117, 146, 175, 204, 233, 262, 291, 320, 349};
+constexpr int kSettingRows[] = {88, 112, 136, 160, 184, 208, 232, 256, 280, 304};
 // The Time a time limit game plays to, in tenths of a year, beside its line
 // of LANGUAGE.DLL (9780 "1,500 years (2:00 hr)" on), and the Score a score
 // game plays to; with the choice each starts at, 1,100 years and 8000.
@@ -138,7 +142,7 @@ constexpr SDL_Rect kIp = {343, 490, 37, 37};
 constexpr SDL_Rect kStart = {37, 550, 164, 37};
 constexpr SDL_Rect kCancel = {216, 550, 164, 37};
 constexpr SDL_Rect kCancelAlone = {126, 550, 164, 37};
-constexpr SDL_Rect kHelp = {390, 506, 393, 94};
+constexpr SDL_Rect kHelp = {390, 550, 393, 50};
 // A row's name drawn in green once its player is ready.
 constexpr SDL_Color kReadyInk = {0, 160, 0, 255};
 
@@ -221,11 +225,42 @@ void ResetSettings(Setup& s) {
     std::vector<std::string> scores;
     for (int score : kScores) scores.push_back(std::to_string(score));
     setting(s.score, 9, scores, kDefaultScore);
-    s.team_together = CheckBox{SDL_Rect{613, 373, 24, 26}, true};
-    s.lock_teams = CheckBox{SDL_Rect{740, 373, 24, 26}, true};
-    s.all_techs = CheckBox{SDL_Rect{613, 401, 24, 26}, false};
-    s.record = CheckBox{SDL_Rect{740, 401, 24, 26}, false};
-    s.cheats = CheckBox{SDL_Rect{613, 429, 24, 26}, false};
+    s.team_together = CheckBox{SDL_Rect{613, 328, 24, 26}, true};
+    s.lock_teams = CheckBox{SDL_Rect{740, 328, 24, 26}, true};
+    s.all_techs = CheckBox{SDL_Rect{613, 356, 24, 26}, false};
+    s.record = CheckBox{SDL_Rect{740, 356, 24, 26}, false};
+    s.cheats = CheckBox{SDL_Rect{613, 384, 24, 26}, false};
+    const Core::WorldOptions defaults;
+    auto countSetting = [&](DropDown& dropdown, int y, int count)
+    {
+      dropdown = DropDown{SDL_Rect{700, y, 81, kSettingH}, Numbers(0, Core::maxWorldUnitCount), count};
+      dropdown.font = Text::kGeorgia9B;
+    };
+    countSetting(s.m_gorynychCount, 413, defaults.m_gorynychCount);
+    countSetting(s.m_treemanCount, 439, defaults.m_treemanCount);
+    countSetting(s.m_trojanHorseCount, 465, defaults.m_trojanHorseCount);
+    s.m_enableTerrain = CheckBox{SDL_Rect{740, 493, 24, 26}, defaults.m_enableTerrain};
+    s.m_enableWater = CheckBox{SDL_Rect{740, 521, 24, 26}, defaults.m_enableWater};
+}
+
+void drawWorldOptions(SDL_Renderer* renderer, const Setup& s, const Pointer& pointer)
+{
+  constexpr SDL_Color ink{0, 0, 0, 255};
+  const DropDown* counts[] = {&s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount};
+  const char* labels[] = {"setup_gorynyches", "setup_treemen", "setup_horses"};
+  for (int i = 0; i < 3; ++i)
+    DrawText(renderer, Text::GameFont(11), 693, counts[i]->rect.y + 3, Core::worldcraft::text(labels[i]), ink, ink, Align::Right, false);
+  const SDL_Rect optionPanel{526, 487, 255, 61};
+  SDL_SetRenderDrawColor(renderer, 231, 204, 151, 255);
+  SDL_RenderFillRect(renderer, &optionPanel);
+  DrawBevel(renderer, s.theme, optionPanel, false);
+  const CheckBox* checks[] = {&s.m_enableTerrain, &s.m_enableWater};
+  const char* checkLabels[] = {"setup_terrain", "setup_water"};
+  for (int i = 0; i < 2; ++i)
+  {
+    DrawText(renderer, Text::GameFont(11), 733, checks[i]->box.y + 5, Core::worldcraft::text(checkLabels[i]), ink, ink, Align::Right, false);
+    DrawCheckBox(renderer, s.theme, *checks[i], pointer.x, pointer.y, pointer.held);
+  }
 }
 
 void ResetSetup(Setup& s) {
@@ -268,6 +303,8 @@ Core::GameSetup Settings(const Setup& s) {
     game.lock_teams = s.lock_teams.checked;
     game.all_techs = s.all_techs.checked;
     game.record = s.record.checked;
+    game.m_worldOptions = {s.m_gorynychCount.selected, s.m_treemanCount.selected, s.m_trojanHorseCount.selected,
+      s.m_enableTerrain.checked, s.m_enableWater.checked};
     // A game against the computer allows cheats: its lobby has no box for
     // them. A network game's has (13526).
     game.cheats = Network() ? s.cheats.checked : true;
@@ -400,6 +437,12 @@ std::vector<std::string> SummaryLines(const Setup& s) {
     lines.push_back(Format(9659, yes(game.cheats)));
     lines.push_back(Format(9712, game.population_limit));
     lines.push_back(Format(9797, yes(game.lock_teams)));
+    const auto& options = game.m_worldOptions;
+    lines.push_back(Core::worldcraft::text("setup_gorynyches") + ": " + std::to_string(options.m_gorynychCount));
+    lines.push_back(Core::worldcraft::text("setup_treemen") + ": " + std::to_string(options.m_treemanCount));
+    lines.push_back(Core::worldcraft::text("setup_horses") + ": " + std::to_string(options.m_trojanHorseCount));
+    lines.push_back(Core::worldcraft::text("setup_terrain") + ": " + Core::worldcraft::text(options.m_enableTerrain ? "yes" : "no"));
+    lines.push_back(Core::worldcraft::text("setup_water") + ": " + Core::worldcraft::text(options.m_enableWater ? "yes" : "no"));
     return lines;
 }
 
@@ -424,6 +467,7 @@ std::vector<DropDown*> LobbyDropDowns(Setup& s) {
         if (s.kind != 2) all.push_back(&s.resources);
         for (DropDown* d : {&s.population, &s.reveal, &s.age, &s.victory}) all.push_back(d);
         if (DropDown* d = VictoryDetail(s)) all.push_back(d);
+        for (DropDown* d : {&s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount}) all.push_back(d);
     }
     for (int r = 0; r < Net::kRows; ++r) {
         const Net::Row& row = Table().rows[r];
@@ -530,6 +574,7 @@ void DrawLobby(SDL_Renderer* r, const Pointer& p) {
             DrawCheckBox(r, theme, *c.c, p.x, p.y, p.held);
         }
         DrawButton(r, theme, s.reset, StateOf(s.reset, p.x, p.y, p.held));
+        drawWorldOptions(r, s, p);
     } else {
         DrawText(r, Text::kBlackletter14, 532, 50, Get(9682), ink, ink, Align::Left, false);
         const auto lines = SummaryLines(s);
@@ -626,7 +671,7 @@ void LobbyEvent(const SDL_Event& e, Request& request) {
             }
         }
         if (Hosting() && !Table().restoring) {
-            for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record, &s.cheats}) {
+            for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record, &s.cheats, &s.m_enableTerrain, &s.m_enableWater}) {
                 if (Hit(c->box, e.button.x, e.button.y)) {
                     c->checked = !c->checked;
                     Click();
@@ -690,6 +735,7 @@ std::vector<DropDown*> SetupDropDowns(Setup& s) {
     if (s.kind != 2) all.push_back(&s.resources);
     for (DropDown* d : {&s.population, &s.reveal, &s.age, &s.victory}) all.push_back(d);
     if (DropDown* d = VictoryDetail(s)) all.push_back(d);
+    for (DropDown* d : {&s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount}) all.push_back(d);
     all.push_back(&s.you.civ);
     all.push_back(&s.you.colour);
     all.push_back(&s.you.team);
@@ -757,6 +803,7 @@ void DrawSingle(SDL_Renderer* r, const Pointer& p) {
     for (const CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record}) {
         DrawCheckBox(r, theme, *c, p.x, p.y, p.held);
     }
+    drawWorldOptions(r, s, p);
     for (const Button* b : {&s.start, &s.cancel, &s.reset}) {
         DrawButton(r, theme, *b, StateOf(*b, p.x, p.y, p.held));
     }
@@ -801,7 +848,7 @@ void SingleEvent(const SDL_Event& e, Request& request) {
                 return;
             }
         }
-        for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record}) {
+        for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record, &s.m_enableTerrain, &s.m_enableWater}) {
             if (c->enabled && Hit(c->box, e.button.x, e.button.y)) {
                 c->checked = !c->checked;
                 Click();
@@ -869,6 +916,11 @@ void OpenLobby(Net::Session& session) {
     // The host's inset opens on the settings it hosted with.
     if (Hosting()) {
         const Core::GameSetup& game = session.setup;
+        s.m_gorynychCount.selected = game.m_worldOptions.m_gorynychCount;
+        s.m_treemanCount.selected = game.m_worldOptions.m_treemanCount;
+        s.m_trojanHorseCount.selected = game.m_worldOptions.m_trojanHorseCount;
+        s.m_enableTerrain.checked = game.m_worldOptions.m_enableTerrain;
+        s.m_enableWater.checked = game.m_worldOptions.m_enableWater;
         s.game_type.selected = s.kind;
         for (int i = 0; i < kScriptCount; ++i) {
             if (game.map_script == kScripts[i]) s.map.selected = i;
@@ -903,6 +955,18 @@ void Draw(SDL_Renderer* r, const Pointer& p) {
 
 void HandleEvent(const SDL_Event& e, const Pointer& p, Request& request) {
     (void)p;
+    if (e.type == SDL_MOUSEWHEEL)
+    {
+      auto& s = State();
+      const int delta = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+      for (auto* dropdown : Network() ? LobbyDropDowns(s) : SetupDropDowns(s))
+      {
+        if (!dropdown->enabled || !dropdown->open) continue;
+        dropdown->scroll = std::clamp(dropdown->scroll - delta, 0,
+          static_cast<int>(dropdown->items.size()) - DropDownRows(*dropdown, kMenuHeight));
+        return;
+      }
+    }
     if (Network()) LobbyEvent(e, request);
     else SingleEvent(e, request);
 }
