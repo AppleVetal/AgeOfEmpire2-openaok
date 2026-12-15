@@ -110,6 +110,7 @@ public:
         Convert,      // the selected Monks convert a unit or building, chosen next
         Heal,         // the selected Monks heal a unit, chosen next
         Unload,       // the selected transport unloads where the player points next
+        AirOrder,
         GatherPoint,  // the selected building's gather point, chosen next
         RemoveGatherPoint,   // the selected building's gather point taken away
         CancelOrder,  // the order waiting for its target, or the building being placed, given up
@@ -138,6 +139,7 @@ public:
         Core::WorldJobKind jobKind = Core::WorldJobKind::PlantTree;
         int height = Core::mountainHeight;
         int m_width = 1;
+        int m_airResource = -1;
         // A number the button shows on its face -- a Market button's price --
         // or -1.
         int label = -1;
@@ -169,7 +171,7 @@ public:
     enum class Action { None, PlaceBuilding, DeleteBuilding, TrainUnit, Research,
                         SetStance, Stop, Ungarrison, TownBell, Patrol, Guard, Follow,
                         Garrison, Repair, Sell, Buy, LockGate, Pack, Treason, Convert,
-                        Heal, Unload, GatherPoint, RemoveGatherPoint, CancelOrder,
+                        Heal, Unload, AirOrder, GatherPoint, RemoveGatherPoint, CancelOrder,
                         BackToWork, Form, Disband, PlantTree, Earthwork, CancelPlanting };
 
     // The formation the player last chose; a group move marches in it.

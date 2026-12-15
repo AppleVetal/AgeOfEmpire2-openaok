@@ -1,4 +1,5 @@
-#pragma once
+﻿#pragma once
+#include <optional>
 #include <entt/entt.hpp>
 
 #include "core/FixedPoint.h"
@@ -62,6 +63,12 @@ void BackToWork(entt::registry& registry, const Physics::Grid& grid, entt::entit
 // steps onto the land beside it -- on any shore, not only its own player's.
 void Unload(entt::registry& registry, const Physics::Grid& grid, entt::entity transport,
             Components::Vector2D at);
+
+std::optional<Components::Vector2D> AirLandingSite(const entt::registry& registry,
+    const Physics::Grid& grid, entt::entity aircraft, Components::Vector2D near, int reach,
+    entt::entity passenger = entt::null);
+bool LandAircraft(entt::registry& registry, const Physics::Grid& grid, entt::entity aircraft,
+                 Components::Vector2D at, bool keepPassengers);
 
 // Whether `building` has a town bell: the building its owner's villagers are
 // trained at, which is how the dat identifies a Town Center.

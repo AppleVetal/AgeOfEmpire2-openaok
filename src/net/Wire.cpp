@@ -92,6 +92,9 @@ void Put(Writer& out, const C& c) {
         out.Entity(c.entity); out.Fixed(c.target_x); out.Fixed(c.target_y);
     } else if constexpr (std::is_same_v<T, Core::GatherCommand>) {
         out.Entity(c.entity); out.Entity(c.target_resource);
+    } else if constexpr (std::is_same_v<T, Core::AirCommand>) {
+        out.Entity(c.aircraft); out.U8(static_cast<uint8_t>(c.action)); out.Entity(c.target);
+        out.Fixed(c.x); out.Fixed(c.y); out.I32(c.resource);
     } else if constexpr (std::is_same_v<T, Core::AttackCommand>) {
         out.Entity(c.entity); out.Entity(c.target_entity);
     } else if constexpr (std::is_same_v<T, Core::WorldJobCommand>) {
@@ -203,6 +206,10 @@ T Take(Reader& in) {
         c.entity = in.Entity(); c.target_x = in.Fixed(); c.target_y = in.Fixed();
     } else if constexpr (std::is_same_v<T, Core::GatherCommand>) {
         c.entity = in.Entity(); c.target_resource = in.Entity();
+    } else if constexpr (std::is_same_v<T, Core::AirCommand>) {
+        c.aircraft = in.Entity(); c.action = static_cast<Core::AirAction>(in.U8()); c.target = in.Entity();
+        c.x = in.Fixed(); c.y = in.Fixed(); c.resource = in.I32();
+        if (c.action > Core::AirAction::Precision) in.ok = false;
     } else if constexpr (std::is_same_v<T, Core::AttackCommand>) {
         c.entity = in.Entity(); c.target_entity = in.Entity();
     } else if constexpr (std::is_same_v<T, Core::WorldJobCommand>) {
@@ -378,6 +385,7 @@ void Write(Writer& out, const Core::GameSetup& setup) {
     out.I32(setup.m_worldOptions.m_gorynychCount);
     out.I32(setup.m_worldOptions.m_treemanCount);
     out.I32(setup.m_worldOptions.m_trojanHorseCount);
+    for (const int count : setup.m_worldOptions.m_aircraftCounts) out.I32(count);
     out.U8(setup.m_worldOptions.m_enableTerrain ? 1 : 0);
     out.U8(setup.m_worldOptions.m_enableWater ? 1 : 0);
 }
@@ -419,12 +427,11 @@ bool Read(Reader& in, Core::GameSetup& setup) {
     options.m_gorynychCount = in.I32();
     options.m_treemanCount = in.I32();
     options.m_trojanHorseCount = in.I32();
+    for (int& count : options.m_aircraftCounts) count = in.I32();
     const auto enableTerrain = in.U8(), enableWater = in.U8();
     options.m_enableTerrain = enableTerrain != 0;
     options.m_enableWater = enableWater != 0;
-    for (const int count : {options.m_gorynychCount, options.m_treemanCount, options.m_trojanHorseCount})
-      if (count < 0 || count > Core::maxWorldUnitCount) in.ok = false;
-    if (enableTerrain > 1 || enableWater > 1) in.ok = false;
+    if (!options.hasValidCounts() || enableTerrain > 1 || enableWater > 1) in.ok = false;
     return in.ok;
 }
 

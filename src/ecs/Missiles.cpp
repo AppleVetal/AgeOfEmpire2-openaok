@@ -11,6 +11,7 @@
 #include "ecs/BuildingGeometry.h"
 #include "ecs/Combat.h"
 #include "ecs/Flight.h"
+#include "ecs/AirOrders.h"
 #include "ecs/Diplomacy.h"
 #include "ecs/Garrisons.h"
 #include "ecs/Mortality.h"
@@ -66,7 +67,8 @@ void LooseOne(entt::registry& registry, entt::entity shooter, entt::entity targe
     // off the target by up to its distance times the shooter's dispersion, in
     // any direction -- so a near miss at short range can still find its mark.
     auto& rng = registry.ctx().get<Core::Random>();
-    const bool on_target = static_cast<int>(rng.NextInt(100)) < rules.accuracy;
+    const bool on_target = static_cast<int>(rng.NextInt(100)) <
+        air_orders::accuracy(registry, shooter, target, rules.accuracy);
     if (!on_target) {
         const int direction = static_cast<int>(rng.NextInt(16));
         const Core::Fixed32 distance =
@@ -88,9 +90,10 @@ void LooseOne(entt::registry& registry, entt::entity shooter, entt::entity targe
       from.y = from.y + side.y + forward.y;
     }
     Components::Projectile flight;
-    flight.m_fromLift = ECS::flight::isFlying(registry, shooter) ? Core::gorynych::flightLift : 0;
+    flight.m_fromLift = ECS::flight::lift(registry, shooter);
     if (isDragonFire) flight.m_fromLift += kDragonMouthHeight + (head - 1) * kHeadHeightStep;
-    flight.m_toLift = ECS::flight::isFlying(registry, target) ? Core::gorynych::flightLift + kDragonBodyHeight : 0;
+    flight.m_toLift = ECS::flight::lift(registry, target);
+    if (flight.m_toLift > 0) flight.m_toLift += kDragonBodyHeight;
     flight.shooter = shooter;
     flight.target = target;
     flight.owner = owner;
@@ -232,13 +235,13 @@ Volley VolleyOf(const entt::registry& registry, entt::entity shooter) {
     Volley volley;
     const R::UnitRules* rules = Combat::FightingRules(registry, shooter);
     if (rules == nullptr || rules->attack_count == 0) return volley;
-    if (transport_combat::isHorse(registry, shooter))
+    if (transport_combat::hasPassengerWeapons(registry, shooter))
     {
       if (const auto* aboard = registry.try_get<Components::Garrison>(shooter))
         for (const auto passenger : aboard->inside)
         {
           R::UnitRules shot;
-          if (transport_combat::weapon(registry, passenger, shot)) ++volley.own;
+          if (transport_combat::weapon(registry, shooter, passenger, shot)) ++volley.own;
         }
       return volley;
     }
@@ -260,7 +263,7 @@ void Fire(entt::registry& registry, const Physics::Grid& grid, entt::entity shoo
     if (!registry.valid(shooter) || !Combat::Alive(registry, target)) return;
     const R::UnitRules* rules = Combat::FightingRules(registry, shooter);
     if (rules == nullptr) return;
-    if (transport_combat::isHorse(registry, shooter))
+    if (transport_combat::hasPassengerWeapons(registry, shooter))
     {
       if (transport_combat::isMoving(registry, shooter) || registry.all_of<Components::Landing>(shooter)) return;
       const auto* aboard = registry.try_get<Components::Garrison>(shooter);
@@ -269,7 +272,7 @@ void Fire(entt::registry& registry, const Physics::Grid& grid, entt::entity shoo
       for (const auto passenger : aboard->inside)
       {
         R::UnitRules shot;
-        if (!transport_combat::weapon(registry, passenger, shot) || gap > shot.max_range || gap < shot.min_range) continue;
+        if (!transport_combat::weapon(registry, shooter, passenger, shot) || gap > shot.max_range || gap < shot.min_range) continue;
         const auto* missile = Players::UnitOf(registry, Players::RulesPlayer(registry, passenger), shot.projectile);
         if (missile != nullptr) LooseOne(registry, shooter, target, shot, shot.projectile, *missile);
       }
@@ -327,7 +330,7 @@ void Update(entt::registry& registry, Physics::Grid& grid, int32_t dt_ms) {
             // with and loses the hill.
             const bool shooter_alive = Combat::Alive(registry, flight.shooter);
             const R::UnitRules* now =
-                shooter_alive && !transport_combat::isHorse(registry, flight.shooter)
+                shooter_alive && !transport_combat::hasPassengerWeapons(registry, flight.shooter)
                   ? Combat::FightingRules(registry, flight.shooter) : nullptr;
             const R::ClassAmount* attacks = now != nullptr ? now->attacks : flight.attacks;
             const int attack_count = now != nullptr ? now->attack_count : flight.attack_count;

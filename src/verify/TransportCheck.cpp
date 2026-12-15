@@ -8,11 +8,17 @@
 #include <filesystem>
 #include <thread>
 
+#include "core/AirTransport.h"
 #include "core/CommandQueue.h"
 #include "core/ConfigManager.h"
 #include "core/FixedMath.h"
+#include "core/Random.h"
 #include "core/Treeman.h"
 #include "core/TrojanHorse.h"
+#include "ecs/AirOrders.h"
+#include "ecs/Cheats.h"
+#include "ecs/Diplomacy.h"
+#include "ecs/Flight.h"
 #include "ecs/Garrisons.h"
 #include "ecs/Missiles.h"
 #include "ecs/TransportCombat.h"
@@ -28,8 +34,10 @@
 #include "ecs/Players.h"
 #include "ecs/Population.h"
 #include "ecs/Simulation.h"
+#include "ecs/Techs.h"
 #include "ecs/Units.h"
 #include "ecs/WorldJobs.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/components/Animation.h"
 #include "ecs/components/Combat.h"
 #include "ecs/components/Grazer.h"
@@ -43,6 +51,7 @@
 #include "ecs/components/Sprite.h"
 #include "ecs/components/Worker.h"
 #include "ecs/components/WorldJob.h"
+#include "ecs/systems/MovementSystem.h"
 #include "hal/SlpFile.h"
 #include "net/Lobby.h"
 #include "net/Wire.h"
@@ -50,6 +59,7 @@
 #include "rendering/UIRenderer.h"
 #include "save/Recording.h"
 #include "save/Save.h"
+#include "verify/Shore.h"
 
 namespace Verify
 {
@@ -635,6 +645,334 @@ namespace Verify
       }
       return nullptr;
     }
+    const char* airProduction()
+    {
+      constexpr Core::PlayerId owner = 1;
+      auto game = setup();
+      game.starting_age = 2;
+      game.cheats = true;
+      ECS::Simulation sim;
+      sim.Init(game);
+      auto& registry = sim.GetRegistry();
+      auto& grid = sim.GetGrid();
+      const auto [x, y] = sim.player_starts[0];
+      const int workshopId = Core::ConfigManager::Get().GetUnitIdByName("SIWS");
+      const auto workshop = Shore::RaiseNear(sim, owner, workshopId, x, y, 18);
+      auto* player = ECS::Players::Find(registry, owner);
+      if (workshop == entt::null || player == nullptr) return "no workshop or player";
+      ECS::Players::AddResource(*player, Core::Rules::Res::PopulationHeadroom,
+                               Fixed32(Core::air_transport::unitCount));
+      if (!ECS::Cheats::Apply(registry, grid, owner, ECS::Cheats::kAegis))
+        return "could not accelerate test production";
+      for (int index = 0; index < Core::air_transport::unitCount; ++index)
+        ECS::Orders::Execute(registry, grid, Core::TrainCommand{workshop, Core::air_transport::firstUnit + index, owner});
+      for (int i = 0; i < 2 * Core::air_transport::unitCount; ++i) sim.Update(16);
+
+      const auto units = registry.view<const c::Identity, const c::Owner>();
+      std::array<int, Core::air_transport::unitCount> counts{};
+      for (const auto entity : units)
+      {
+        const int id = units.get<const c::Identity>(entity).unit_id;
+        if (units.get<const c::Owner>(entity).player_id == owner && Core::air_transport::isUnit(id) &&
+            ECS::Garrisons::IsTransport(registry, entity))
+          ++counts[static_cast<std::size_t>(id - Core::air_transport::firstUnit)];
+      }
+      if (!std::all_of(counts.begin(), counts.end(), [](int count) { return count == 1; }))
+        return "workshop did not produce exactly one of each aircraft";
+
+      using Core::air_transport::Kind;
+      using Core::air_transport::unitOf;
+      for (int index = 0; index < Core::air_transport::unitCount; ++index)
+        ECS::Orders::Execute(registry, grid,
+          Core::ResearchCommand{workshop, Core::air_transport::firstResearch + index, owner});
+      for (int i = 0; i < 2 * Core::air_transport::unitCount; ++i) sim.Update(16);
+      for (int index = 0; index < Core::air_transport::unitCount; ++index)
+        if (!ECS::Techs::Researched(registry, owner, Core::air_transport::firstResearch + index))
+          return "workshop did not research an air upgrade";
+      const auto* twin = ECS::Players::UnitOf(registry, owner, unitOf(Kind::TwinBalloon));
+      if (twin == nullptr || twin->garrison != 10 || twin->speed >= Core::Rules::Unit(unitOf(Kind::TwinBalloon))->speed)
+        return "twin balloon gondola did not change capacity and speed";
+      const auto* dirigible = ECS::Players::UnitOf(registry, owner, unitOf(Kind::Dirigible));
+      if (dirigible == nullptr || Core::Rules::ClassValue(dirigible->armours, dirigible->armour_count, 3, 0) != 2)
+        return "dirigible armour did not change pierce armour";
+      for (const auto entity : units)
+      {
+        if (units.get<const c::Owner>(entity).player_id != owner ||
+            units.get<const c::Identity>(entity).unit_id != unitOf(Kind::Platform)) continue;
+        if (ECS::air_orders::absorb(registry, entity, Fixed32(50)) != Fixed32(10) ||
+            ECS::air_orders::absorb(registry, entity, Fixed32(5)) != Fixed32(5))
+          return "platform shield absorbed the wrong amount";
+        ECS::air_orders::update(registry, grid, 20000);
+        if (ECS::air_orders::absorb(registry, entity, Fixed32(40)) != Fixed32(0))
+          return "platform shield did not recharge";
+        break;
+      }
+      return nullptr;
+    }
+
+    bool advanceAir(entt::registry& registry, Physics::Grid& grid, const auto& reached, int maxTicks = 2200)
+    {
+      constexpr int tickMs = 16;
+      for (int tick = 0; tick < maxTicks && !reached(); ++tick)
+      {
+        ECS::Systems::MovementSystem::Update(registry, grid, tickMs);
+        ECS::Garrisons::Update(registry, grid, tickMs);
+        ECS::air_orders::update(registry, grid, tickMs);
+      }
+      return reached();
+    }
+
+    const char* groupLanding()
+    {
+      constexpr c::Vector2D destination{Fixed32(18), Fixed32(12)};
+      constexpr int archerId = 4;
+      entt::registry registry;
+      Physics::Grid grid(32, 24);
+      std::array<entt::entity, Core::air_transport::unitCount> aircraft{};
+      for (int i = 0; i < Core::air_transport::unitCount; ++i)
+      {
+        const c::Vector2D start{Fixed32(3), Fixed32(3 + 3 * i)};
+        const auto carrier = ECS::Units::Spawn(registry, Core::air_transport::firstUnit + i, 1, start);
+        const auto passenger = ECS::Units::Spawn(registry, archerId, 1, start);
+        if (carrier == entt::null || passenger == entt::null) return "could not create airborne group";
+        ECS::Garrisons::PutInside(registry, passenger, carrier);
+        if (ECS::Garrisons::Count(registry, carrier) != 1) return "group passenger did not board";
+        ECS::flight::setAirborne(registry, carrier, true);
+        aircraft[i] = carrier;
+        ECS::Orders::Execute(registry, grid, Core::UnloadCommand{carrier, destination.x, destination.y, 1});
+      }
+      const auto hasLanded = [&](entt::entity carrier)
+      {
+        return !ECS::flight::isFlying(registry, carrier) && ECS::Garrisons::Count(registry, carrier) == 0;
+      };
+      if (!advanceAir(registry, grid, [&] { return std::all_of(aircraft.begin(), aircraft.end(), hasLanded); }))
+        return "not all six aircraft landed and unloaded at a shared destination";
+      for (const auto carrier : aircraft)
+      {
+        const auto at = registry.get<c::Transform>(carrier).position;
+        if (Core::FixedMath::Distance(at.x - destination.x, at.y - destination.y) > Fixed32(6))
+          return "aircraft landed too far from the group";
+        for (const auto other : aircraft)
+        {
+          const auto point = registry.get<c::Transform>(other).position;
+          if (other != carrier && point.x == at.x && point.y == at.y) return "group landing overlapped";
+        }
+      }
+      return nullptr;
+    }
+
+    const char* precisionLanding()
+    {
+      constexpr int center = 7;
+      constexpr int reach = 2;
+      entt::registry registry;
+      Physics::Grid grid(16, 16);
+      const auto platform = ECS::Units::Spawn(registry, Core::air_transport::unitOf(Core::air_transport::Kind::Platform),
+                                              1, {Fixed32(2), Fixed32(2)});
+      if (platform == entt::null) return "could not create platform";
+      for (int y = -reach; y <= reach; ++y)
+        for (int x = -reach; x <= reach; ++x)
+          if (x * x + y * y <= reach * reach) grid.SetWalkable(center + x, center + y, false);
+      const Core::AirCommand order{platform, Core::AirAction::Precision, entt::null, Fixed32(center), Fixed32(center), -1, 1};
+      if (ECS::air_orders::execute(registry, grid, order)) return "precision landing exceeded two tiles";
+      grid.SetWalkable(center + reach, center, true);
+      if (!ECS::air_orders::execute(registry, grid, order)) return "precision landing rejected the radius boundary";
+      return nullptr;
+    }
+
+    const char* meleeTakeoff()
+    {
+      constexpr int militiaId = 74;
+      entt::registry registry;
+      registry.ctx().emplace<Core::Random>(1);
+      Physics::Grid grid(16, 16);
+      const auto aircraft = ECS::Units::Spawn(registry, Core::air_transport::firstUnit, 1, {Fixed32(7), Fixed32(7)});
+      const auto attacker = ECS::Units::Spawn(registry, militiaId, 2, {Fixed32(8), Fixed32(7)});
+      if (aircraft == entt::null || attacker == entt::null) return "could not create takeoff test units";
+      ECS::Combat::Engage(registry, attacker, aircraft, true);
+      const auto& combat = registry.get<c::Combat>(attacker);
+      if (combat.target != aircraft) return "grounded aircraft could not be targeted";
+      const auto hp = registry.get<c::Health>(aircraft).current_hp;
+      ECS::flight::setAirborne(registry, aircraft, true);
+      ECS::Combat::Update(registry, grid, 16);
+      if (combat.target != entt::null || combat.strike_ms >= 0 || registry.get<c::Health>(aircraft).current_hp != hp)
+        return "melee attack continued after takeoff";
+      return nullptr;
+    }
+
+    const char* airServices()
+    {
+      using Core::AirAction;
+      using Core::air_transport::Kind;
+      using Core::air_transport::unitOf;
+      constexpr int resource = Core::Rules::Res::Wood;
+      constexpr Fixed32 amount(ECS::air_orders::cargoAmount);
+      auto game = setup();
+      game.players[1].team = game.players[2].team = 1;
+      entt::registry registry;
+      ECS::Players::Setup(registry, game);
+      ECS::Diplomacy::Setup(registry, game);
+      Physics::Grid grid(112, 24);
+      const int marketId = Core::ConfigManager::Get().GetUnitIdByName("MRKT");
+      const auto home = ECS::Buildings::Place(registry, grid, marketId, 1, 5, 6, true);
+      const auto ally = ECS::Buildings::Place(registry, grid, marketId, 2, 23, 6, true);
+      const auto workshop = ECS::Buildings::Place(registry, grid, Core::air_transport::workshop, 1, 5, 17, true);
+      const auto dirigible = ECS::Units::Spawn(registry, unitOf(Kind::Dirigible), 1, {Fixed32(14), Fixed32(6)});
+      const auto carpet = ECS::Units::Spawn(registry, unitOf(Kind::Carpet), 1, {Fixed32(13), Fixed32(17)});
+      const auto patient = ECS::Units::Spawn(registry, 4, 1, {Fixed32(103), Fixed32(17)});
+      const auto* sender = ECS::Players::Find(registry, 1);
+      const auto* receiver = ECS::Players::Find(registry, 2);
+      if (home == entt::null || ally == entt::null || workshop == entt::null || dirigible == entt::null ||
+          carpet == entt::null || patient == entt::null || sender == nullptr || receiver == nullptr)
+        return "could not create air services test sites";
+
+      const auto startStock = ECS::Players::Resource(*sender, resource);
+      const auto allyStock = ECS::Players::Resource(*receiver, resource);
+      const Core::AirCommand load{dirigible, AirAction::Load, home, {}, {}, resource, 1};
+      const Core::AirCommand deliver{dirigible, AirAction::Deliver, ally, {}, {}, -1, 1};
+      Net::Wire::Writer packet;
+      Net::Wire::Write(packet, load);
+      Net::Wire::Reader input(packet.bytes);
+      Core::Command decoded;
+      if (!Net::Wire::Read(input, decoded) || !input.Done()) return "freight command did not survive encoding";
+      const auto* incoming = std::get_if<Core::AirCommand>(&decoded);
+      if (incoming == nullptr || incoming->aircraft != dirigible || incoming->action != AirAction::Load ||
+          incoming->player != 1 || incoming->target != home || incoming->resource != resource)
+        return "freight command did not survive decoding";
+      if (ECS::air_orders::execute(registry, grid, deliver) || !ECS::air_orders::execute(registry, grid, load) ||
+          ECS::Players::Resource(*sender, resource) != startStock)
+        return "freight transfer started without loading or debited before touchdown";
+      if (!advanceAir(registry, grid, [&] { return ECS::air_orders::cargoSpace(registry, dirigible) != 0; }) ||
+          ECS::air_orders::cargoSpace(registry, dirigible) != ECS::air_orders::cargoSeats ||
+          ECS::Players::Resource(*sender, resource) != startStock - amount ||
+          ECS::air_orders::execute(registry, grid, load))
+        return "freight was not loaded once with the correct cost and space";
+      if (!ECS::air_orders::execute(registry, grid, deliver) || ECS::Players::Resource(*receiver, resource) != allyStock)
+        return "freight failed to depart or credited the ally before delivery";
+      if (!advanceAir(registry, grid, [&] { return ECS::air_orders::cargoSpace(registry, dirigible) == 0; }) ||
+          ECS::Players::Resource(*receiver, resource) != allyStock + amount ||
+          ECS::air_orders::execute(registry, grid, deliver))
+        return "freight was not credited once at the allied market";
+
+      const Core::AirCommand rescue{carpet, AirAction::Rescue, patient, {}, {}, -1, 1};
+      if (ECS::air_orders::execute(registry, grid, rescue)) return "carpet rescued a healthy unit";
+      --registry.get<c::Health>(patient).current_hp;
+      constexpr int rescueLegTicks = 5000;
+      if (!ECS::air_orders::execute(registry, grid, rescue) ||
+          !advanceAir(registry, grid, [&] { return registry.all_of<c::Garrisoned>(patient); }, rescueLegTicks))
+        return "carpet did not pick up the wounded archer";
+      if (!advanceAir(registry, grid, [&] { return registry.all_of<c::Transform>(patient); }, rescueLegTicks) ||
+          registry.get<c::Transform>(patient).position.x > Fixed32(12))
+        return "carpet did not bring the wounded archer back to the workshop";
+      return nullptr;
+    }
+
+    const char* airTransport(int carrierId)
+    {
+      constexpr Core::PlayerId owner = 1;
+      constexpr Core::PlayerId opponent = 2;
+      constexpr int archerId = 4;
+      constexpr int tickMs = 16;
+      constexpr int maxTicks = 1400;
+      constexpr c::Vector2D home{Fixed32(5), Fixed32(8)};
+      constexpr c::Vector2D water{Fixed32(14), Fixed32(8)};
+      constexpr c::Vector2D shore{Fixed32(18), Fixed32(8)};
+      entt::registry registry;
+      registry.ctx().emplace<Core::Random>(1);
+      Physics::Grid grid(24, 18);
+      for (int y = 0; y < grid.GetHeight(); ++y)
+        for (int x = 8; x <= 15; ++x) grid.SetTerrain(x, y, Core::TerrainType::DeepWater);
+
+      const auto carrier = ECS::Units::Spawn(registry, carrierId, owner, home);
+      const auto archer = ECS::Units::Spawn(registry, archerId, owner, {home.x, home.y + Fixed32(1)});
+      const auto enemy = ECS::Units::Spawn(registry, archerId, opponent, {Fixed32(16), shore.y});
+      if (carrier == entt::null || archer == entt::null || enemy == entt::null)
+        return "could not create the aircraft or its archers";
+      registry.get<c::Combat>(enemy).stance = c::Stance::NoAttack;
+      if (!ECS::Garrisons::IsTransport(registry, carrier) || ECS::flight::isFlying(registry, carrier))
+        return "new aircraft is not a grounded transport";
+
+      const auto advanceUntil = [&](const auto& reached)
+      {
+        return advanceAir(registry, grid, reached);
+      };
+      const auto overWater = [&]
+      {
+        const auto at = registry.get<c::Transform>(carrier).position;
+        return at.x == water.x && at.y == water.y && ECS::flight::isFlying(registry, carrier) &&
+          !ECS::transport_combat::isMoving(registry, carrier);
+      };
+      ECS::Orders::Execute(registry, grid, Core::MoveCommand{carrier, water.x, water.y, owner});
+      if (!advanceUntil(overWater)) return "aircraft did not fly over water";
+      using Core::air_transport::Kind;
+      using Core::air_transport::unitOf;
+      if (carrierId == unitOf(Kind::Balloon))
+      {
+        const Core::AirCommand beacon{carrier, Core::AirAction::Beacon, entt::null, water.x, water.y, -1, owner};
+        if (!ECS::air_orders::execute(registry, grid, beacon) || ECS::air_orders::execute(registry, grid, beacon) ||
+            registry.view<const c::AirMarker>().size() != 1)
+          return "balloon beacon did not enforce deployment and cooldown";
+      }
+
+      ECS::Orders::Execute(registry, grid, Core::GarrisonCommand{archer, carrier, owner});
+      if (ECS::Garrisons::Count(registry, carrier) != 0) return "archer boarded an airborne aircraft";
+      if (!advanceUntil([&] { return ECS::Garrisons::Count(registry, carrier) == 1; }) ||
+          ECS::flight::isFlying(registry, carrier))
+        return "aircraft did not land to pick up the archer";
+
+      ECS::Orders::Execute(registry, grid, Core::MoveCommand{carrier, water.x, water.y, owner});
+      if (!advanceUntil(overWater)) return "loaded aircraft did not fly over water";
+      ECS::Orders::Execute(registry, grid, Core::AttackCommand{carrier, enemy, owner});
+      const auto projectiles = registry.view<const c::Projectile>();
+      for (int tick = 0; tick < maxTicks && projectiles.empty(); ++tick)
+        ECS::Combat::Update(registry, grid, tickMs);
+      const int arrow = Core::Rules::Unit(archerId)->projectile;
+      int shots = 0;
+      for (const auto entity : registry.view<const c::Projectile>())
+      {
+        const auto& shot = registry.get<c::Projectile>(entity);
+        if (shot.shooter != carrier || shot.target != enemy || shot.unit_id != arrow ||
+            shot.m_fromLift != Core::air_transport::flightLift)
+          return "aircraft used a projectile other than the passenger's arrow from flight height";
+        ++shots;
+      }
+      if (shots != 1) return "aircraft did not fire exactly one passenger arrow";
+
+      ECS::Orders::Execute(registry, grid, Core::UnloadCommand{carrier, water.x, water.y, owner});
+      if (registry.all_of<c::Landing>(carrier)) return "aircraft accepted landing on water";
+      grid.SetWalkable(shore.x.ToInt(), shore.y.ToInt(), false);
+      ECS::Orders::Execute(registry, grid, Core::UnloadCommand{carrier, shore.x, shore.y, owner});
+      if (registry.all_of<c::Landing>(carrier)) return "aircraft accepted an obstructed landing";
+      if (carrierId == unitOf(Kind::Platform))
+      {
+        if (!ECS::air_orders::execute(registry, grid,
+            {carrier, Core::AirAction::Precision, entt::null, shore.x, shore.y, -1, owner}))
+          return "platform did not find dry land beside the blocked tile";
+      }
+      else if (carrierId == unitOf(Kind::Longboat))
+      {
+        const Core::AirCommand emergency{carrier, Core::AirAction::Emergency, entt::null, {}, {}, -1, owner};
+        if (ECS::air_orders::execute(registry, grid, emergency)) return "healthy aircraft accepted emergency landing";
+        auto& health = registry.get<c::Health>(carrier);
+        health.current_hp = health.max_hp / 4;
+        if (!ECS::air_orders::execute(registry, grid, emergency)) return "damaged aircraft refused emergency landing";
+      }
+      else
+      {
+        grid.SetWalkable(shore.x.ToInt(), shore.y.ToInt(), true);
+        ECS::Orders::Execute(registry, grid, Core::UnloadCommand{carrier, shore.x, shore.y, owner});
+      }
+      if (!advanceUntil([&] { return ECS::Garrisons::Count(registry, carrier) == 0; }) ||
+          ECS::flight::isFlying(registry, carrier))
+        return "aircraft did not land and unload";
+      const auto* exit = registry.try_get<c::Transform>(archer);
+      if (exit == nullptr || Physics::TileOf(exit->position.x) < 16 ||
+          !grid.IsWalkable(Physics::TileOf(exit->position.x), Physics::TileOf(exit->position.y)))
+        return "archer did not get out onto the far shore";
+      if (carrierId == unitOf(Kind::Longboat) && ECS::air_orders::accuracy(registry, enemy, archer, 100) != 75)
+        return "longboat smoke did not protect the disembarked archer";
+      return nullptr;
+    }
   }
 
   bool CheckTransport()
@@ -652,5 +990,29 @@ namespace Verify
     }
     std::printf("transport=%s\n", failure != nullptr ? failure : "ok");
     return failure == nullptr;
+  }
+
+  bool CheckAirTransport()
+  {
+    bool passed = true;
+    const auto report = [&](const char* name, const char* failure)
+    {
+      std::printf("  %s=%s\n", name, failure != nullptr ? failure : "ok");
+      passed &= failure == nullptr;
+    };
+    report("air_workshop", airProduction());
+    report("air_services", airServices());
+    report("air_group", groupLanding());
+    report("air_precision", precisionLanding());
+    report("air_takeoff", meleeTakeoff());
+    for (int index = 0; index < Core::air_transport::unitCount; ++index)
+    {
+      const int id = Core::air_transport::firstUnit + index;
+      const char* failure = airTransport(id);
+      const auto name = Core::ConfigManager::Get().GetUnitDatName(id);
+      report(name.c_str(), failure);
+    }
+    std::printf("airtransport=%s\n", passed ? "ok" : "failed");
+    return passed;
   }
 }

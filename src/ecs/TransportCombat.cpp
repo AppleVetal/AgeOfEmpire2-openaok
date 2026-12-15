@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <map>
 #include "core/TrojanHorse.h"
+#include "ecs/AirOrders.h"
 #include "ecs/Combat.h"
 #include "ecs/Players.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/components/Combat.h"
 #include "ecs/components/Garrison.h"
 #include "ecs/components/Identity.h"
@@ -19,17 +21,18 @@ namespace ECS::transport_combat
     namespace r = Core::Rules;
     using Core::Fixed32;
 
-    // Кэширует вычисляемое вооружение повозок; после загрузки восстанавливается из пассажиров.
+    // Кэширует вооружение транспорта, вычисленное по его пассажирам.
     struct Batteries
     {
       std::map<entt::entity, r::UnitRules> m_profiles;
     };
   }
 
-  bool isHorse(const entt::registry& registry, entt::entity entity)
+  bool hasPassengerWeapons(const entt::registry& registry, entt::entity entity)
   {
     const auto* identity = registry.try_get<c::Identity>(entity);
-    return identity != nullptr && identity->unit_id == Core::trojan_horse::unitId;
+    return identity != nullptr &&
+      (identity->unit_id == Core::trojan_horse::unitId || registry.all_of<c::Aircraft>(entity));
   }
 
   bool isMoving(const entt::registry& registry, entt::entity entity)
@@ -38,12 +41,19 @@ namespace ECS::transport_combat
     return path != nullptr && path->current_waypoint_index < path->waypoints.size();
   }
 
-  bool weapon(const entt::registry& registry, entt::entity passenger, r::UnitRules& result)
+  bool weapon(const entt::registry& registry, entt::entity carrier, entt::entity passenger,
+              r::UnitRules& result)
   {
     const auto* identity = registry.try_get<c::Identity>(passenger);
     if (identity == nullptr) return false;
     const auto* rules = Players::RulesFor(registry, passenger, identity->unit_id);
     if (rules == nullptr || rules->attack_count == 0 || rules->reload.value <= 0) return false;
+    if (registry.all_of<c::Aircraft>(carrier))
+    {
+      if (rules->projectile < 0 || rules->max_range <= Fixed32(1)) return false;
+      result = *rules;
+      return true;
+    }
     const auto& settings = Core::trojan_horse::settings();
     const bool isSpearman = std::find(settings.m_spearUnits.begin(), settings.m_spearUnits.end(),
       identity->unit_id) != settings.m_spearUnits.end();
@@ -77,10 +87,10 @@ namespace ECS::transport_combat
 
   void refresh(entt::registry& registry, entt::entity entity)
   {
-    if (!isHorse(registry, entity)) return;
+    if (!hasPassengerWeapons(registry, entity)) return;
     auto* batteries = registry.ctx().find<Batteries>();
     if (batteries == nullptr) batteries = &registry.ctx().emplace<Batteries>();
-    const auto* base = Players::RulesFor(registry, entity, Core::trojan_horse::unitId);
+    const auto* base = Players::RulesFor(registry, entity, registry.get<c::Identity>(entity).unit_id);
     const auto* garrison = registry.try_get<c::Garrison>(entity);
     auto profile = base != nullptr ? *base : r::UnitRules{};
     profile.max_range = {};
@@ -92,7 +102,7 @@ namespace ECS::transport_combat
       for (const auto passenger : garrison->inside)
       {
         r::UnitRules shot;
-        if (!weapon(registry, passenger, shot)) continue;
+        if (!weapon(registry, entity, passenger, shot)) continue;
         profile.min_range = count == 0 ? shot.min_range : std::min(profile.min_range, shot.min_range);
         ++count;
         profile.projectile = shot.projectile;
@@ -115,6 +125,8 @@ namespace ECS::transport_combat
       }
       return;
     }
+    if (count >= 2 && air_orders::hasUpgrade(registry, entity, Core::air_transport::Kind::Longboat))
+      profile.reload = profile.reload * Fixed32(85) / Fixed32(100);
     profile.attack_count = 1;
     profile.attacks[0] = {3, static_cast<int16_t>(std::min(damage, 32767))};
     profile.frame_delay = 0;

@@ -153,8 +153,11 @@ private:
     // A standing order waiting for its target: the next click in the world
     // names the point to patrol to, or the unit to guard or follow.
     enum class PendingOrder : uint8_t { None, Patrol, Guard, Follow, Garrison, Repair, Flare,
-                                        Convert, Heal, Unload, GatherPoint, PlantTree };
+                                        Convert, Heal, Unload, GatherPoint, PlantTree, Air };
     PendingOrder pending_order = PendingOrder::None;
+    AirAction m_pendingAirAction = AirAction::Rescue;
+    int m_pendingAirResource = -1;
+    entt::entity m_pendingAircraft = entt::null;
     // Gives the pending order at world point (x, y) to the player's selected
     // units, and clears it.
     void GivePendingOrder(ECS::Simulation& sim, float x, float y);

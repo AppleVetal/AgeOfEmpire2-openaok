@@ -2,6 +2,7 @@
 #include "ecs/TransportCombat.h"
 #include "ecs/Combat.h"
 #include "ecs/Flight.h"
+#include "ecs/AirOrders.h"
 #include "ecs/Nearby.h"
 
 #include <algorithm>
@@ -671,7 +672,7 @@ bool PlanChase(entt::registry& registry, const Physics::Grid& grid, entt::entity
                entt::entity target, const R::UnitRules& rules) {
     const auto& from = registry.get<Components::Transform>(self).position;
     const auto& at = registry.get<Components::Transform>(target).position;
-    if (flight::isFlying(registry, self))
+    if (flight::canFly(registry, self))
     {
       registry.emplace_or_replace<Components::Path>(self,
         Navigation::Route(registry, grid, self, from, at, target, Reach(rules)));
@@ -1065,6 +1066,8 @@ void Warn(entt::registry& registry, Physics::Grid& grid, entt::entity target, en
 void Hurt(entt::registry& registry, Physics::Grid& grid, entt::entity target,
           Core::Fixed32 amount, entt::entity attacker, int attacker_player) {
     if (!Alive(registry, target)) return;
+    amount = air_orders::absorb(registry, target, amount);
+    if (amount.value <= 0) return;
     auto& health = registry.get<Components::Health>(target);
     health.wound = health.wound + amount;
     const int whole = health.wound.ToInt();
@@ -1140,10 +1143,10 @@ void Update(entt::registry& registry, Physics::Grid& grid, int32_t dt_ms) {
         const Core::PlayerId rules_player = makers.contains(self)   ? makers.get(self).player
                                             : owners.contains(self) ? owners.get(self).player_id
                                                                     : Core::PLAYER_GAIA;
-        const bool isHorse = transport_combat::isHorse(registry, self);
-        const R::UnitRules* rules = isHorse ? FightingRules(registry, self) :
+        const bool hasPassengerWeapons = transport_combat::hasPassengerWeapons(registry, self);
+        const R::UnitRules* rules = hasPassengerWeapons ? FightingRules(registry, self) :
             Players::UnitOf(table, rules_player, Villagers::DisplayUnit(registry, self));
-        if (isHorse && registry.all_of<Components::Landing>(self)) continue;
+        if (hasPassengerWeapons && registry.all_of<Components::Landing>(self)) continue;
         if (rules == nullptr || rules->attack_count == 0) continue;
         const bool building = buildings.contains(self);
 
@@ -1166,6 +1169,13 @@ void Update(entt::registry& registry, Physics::Grid& grid, int32_t dt_ms) {
             if (on_its_way && known) CarryOn(registry, self, fell);
             // A predator whose prey has died looks round again at once.
             if (Search::Hunts(registry, self)) combat.scan_ms = 0;
+        }
+        if (combat.state != CombatState::Idle && !Shoots(*rules) && flight::isFlying(registry, combat.target))
+        {
+          const auto* path = registry.try_get<Components::Path>(self);
+          if (path != nullptr && path->target == combat.target) registry.remove<Components::Path>(self);
+          Disengage(registry, grid, self, combat);
+          continue;
         }
         // Another player's, whom its owner has since made an ally, is left
         // alone, ordered or not: allies cannot be attacked. (Its own are

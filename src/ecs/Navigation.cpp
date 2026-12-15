@@ -219,7 +219,7 @@ Core::Fixed32 GapAt(const entt::registry& registry, entt::entity entity, Compone
 Components::Path Route(const entt::registry& registry, const Physics::Grid& grid,
                        entt::entity entity, Components::Vector2D from,
                        Components::Vector2D to, entt::entity target, Core::Fixed32 range) {
-    if (flight::isFlying(registry, entity))
+    if (flight::canFly(registry, entity))
     {
       Components::Path path;
       path.goal = Toward(registry, grid, entity, to);
@@ -255,7 +255,7 @@ Components::Path Route(const entt::registry& registry, const Physics::Grid& grid
 Components::Path RouteBeside(entt::registry& registry, const Physics::Grid& grid,
                              entt::entity entity, Components::Vector2D from,
                              Components::Vector2D to) {
-    if (flight::isFlying(registry, entity)) return Route(registry, grid, entity, from, to);
+    if (flight::canFly(registry, entity)) return Route(registry, grid, entity, from, to);
     const Physics::Layer layer = LayerOf(registry, grid, entity);
     const Core::Fixed32 radius = RadiusOf(registry, entity);
     auto& walks = registry.ctx().emplace<SharedWalks>().walks;
@@ -279,7 +279,7 @@ Components::Path RouteBeside(entt::registry& registry, const Physics::Grid& grid
 
 Components::Vector2D Toward(const entt::registry& registry, const Physics::Grid& grid,
                             entt::entity entity, Components::Vector2D to) {
-    if (flight::isFlying(registry, entity))
+    if (flight::canFly(registry, entity))
     {
       const Core::Fixed32 edge(0);
       return {std::clamp(to.x, edge, Core::Fixed32(grid.GetWidth() - 1)),

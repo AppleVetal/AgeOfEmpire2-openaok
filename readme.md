@@ -9,20 +9,23 @@ for one launch. The original game keeps the language of its data.
 
 ## Game setup — Worldcraft 0.5.1
 
-The player selection screen offers a map-wide count of **0–100** Gorynyches,
-Walking Trees and Trojan Horses of each type. **0 disables initial spawning**;
-villager construction remains available. Defaults: 10 dragons, 10 treants,
-0 horses. Scroll an open count list with the mouse wheel. If suitable free
-land is insufficient, fewer units may be placed. Neutral horses join a nearby
-villager or soldier permanently and use 2 population slots, even above capacity.
+On the player selection screen, open **Additional map options**. Under
+**Creatures and transports**, set a map-wide count of **0–100** for Gorynych,
+Walking Trees, Trojan Horses, and each of the six air transport types.
+**0 disables initial spawning**. You can still raise or build the units during
+the game. The defaults are 10 Gorynych dragons, 10 Walking Trees, and zero for
+the other types. Scroll an open count list with the
+mouse wheel. If there is too little open land, fewer units may spawn. Neutral
+horses permanently join a nearby villager or soldier and use 2 population slots,
+even above capacity.
 
-**Terrain modification** and **water modification** are independent, both
-initially enabled. Terrain includes mountains and dry moats; water includes
-shallow ditches, lakes, rivers and water moats. Disabled commands are hidden
-and rejected by the simulation. Natural water remains on the map. Restoration
-requires the corresponding option. Settings apply to random maps, are controlled
-by the host in multiplayer, and are preserved in saves and recorded games.
-All five labels use the saved or explicitly selected Worldcraft language.
+Under **Terrain and water**, terrain modification and water modification are
+independent and both enabled by default. Terrain includes mountains and dry
+moats. Water includes shallow ditches, lakes, rivers and water moats. Disabled
+commands are hidden and rejected by the simulation. Natural water remains on the
+map. Restoration requires the corresponding option. Settings apply to random
+maps, are controlled by the host in multiplayer, and are preserved in saves and
+recorded games.
 Version 0.5.1 was built and checked locally: 129/132 full-suite checks passed;
 three existing AI/missing-DEMO.SCN failures remain. After the contrast fix,
 all 11 focused checks passed; Russian and English setup screens were inspected.
@@ -70,6 +73,20 @@ compatibility: [transport](mods/worldcraft/transport/README.txt).
 </p>
 
 *Trojan Horse: a land transport for villagers and infantry.*
+
+## Air transport
+
+The **Hot Air Balloon**, **Twin Balloon**, **Dirigible**, **Flying Carpet**,
+**Flying Longboat**, and **Crystal Platform** can spawn on open land on random
+maps. Bring one of your units near a neutral craft to claim it. Its flag changes
+from grey to your player colour and keeps that colour in flight.
+
+From the Castle Age, the **Siege Workshop** offers production and research under
+**Air transport and upgrades**. Select passengers and right-click a transport
+to board. To unload, choose clear land for the craft to land on. Ranged
+passengers can fire while the transport is stationary, including in the air.
+Airborne transports and Gorynych cast soft ground shadows. Transport shadows
+appear at takeoff and disappear on landing.
 
 ## Gorynych
 

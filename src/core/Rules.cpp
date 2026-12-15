@@ -315,6 +315,21 @@ bool RegisterUnit(int id, const UnitRules& rules, const UnitText& text) {
     return true;
 }
 
+bool RegisterTech(int id, TechRules rules, TechText text, std::vector<EffectCommand> effects)
+{
+  if (id < 0 || id > 32767 || !rules.valid || Tech(id) || text.name.empty()) return false;
+  if (!effects.empty())
+  {
+    rules.effect = static_cast<int>(g_tables.effects.size());
+    g_tables.effects.push_back({true, std::move(effects)});
+  }
+  Grow(g_tables.techs, static_cast<size_t>(id));
+  Grow(g_tables.tech_text, static_cast<size_t>(id));
+  g_tables.techs[id] = rules;
+  g_tables.tech_text[id] = std::move(text);
+  return true;
+}
+
 const UnitRules* Unit(int unit_id) {
     if (unit_id < 0 || unit_id >= static_cast<int>(g_tables.units.size())) return nullptr;
     const UnitRules& u = g_tables.units[unit_id];

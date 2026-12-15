@@ -4,6 +4,7 @@
 
 #include <vector>
 
+#include "core/AirTransport.h"
 #include "core/FixedMath.h"
 #include "core/IsometricMath.h"
 #include "core/Random.h"
@@ -14,6 +15,7 @@
 #include "ecs/Players.h"
 #include "ecs/systems/AnimationSystem.h"
 #include "ecs/components/Building.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/components/Combat.h"
 #include "ecs/components/Flier.h"
 #include "ecs/components/Grazer.h"
@@ -208,7 +210,8 @@ void Herd(entt::registry& registry, const Physics::Grid& grid, uint64_t tick) {
 bool Herdable(const entt::registry& registry, entt::entity entity) {
     const auto* identity = registry.try_get<Components::Identity>(entity);
     const auto* owner = registry.try_get<Components::Owner>(entity);
-    if (identity != nullptr && identity->unit_id == Core::trojan_horse::unitId &&
+    if (identity != nullptr && (identity->unit_id == Core::trojan_horse::unitId ||
+        (Core::air_transport::isUnit(identity->unit_id) && registry.all_of<Components::Grazer>(entity))) &&
         owner != nullptr && owner->player_id == Core::PLAYER_GAIA) return true;
     const R::UnitRules* rules = RulesOf(registry, entity);
     return rules != nullptr && HasTask(*rules, R::TaskAction::AutoConvert);
@@ -401,6 +404,7 @@ void Update(entt::registry& registry, const Physics::Grid& grid, int32_t dt_ms) 
     static std::vector<std::pair<entt::entity, Components::Vector2D>> steps;
     steps.clear();
     for (auto animal : grazers) {
+        if (registry.all_of<Components::Aircraft>(animal)) continue;
         auto& grazer = grazers.get<Components::Grazer>(animal);
         if (grazer.flee_ms > 0) {
             grazer.flee_ms -= dt_ms;

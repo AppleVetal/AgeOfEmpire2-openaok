@@ -449,6 +449,7 @@ bool Load(const std::string& path);
 
 // Adds an unused unit slot before player tables are copied from these rules.
 bool RegisterUnit(int id, const UnitRules& rules, const UnitText& text);
+bool RegisterTech(int id, TechRules rules, TechText text, std::vector<EffectCommand> effects);
 
 // Whether a unit of terrain restriction `restriction` may go on, or a building
 // of it stand on, the dat terrain `terrain`. Unknown pairs are refused.

@@ -1,11 +1,13 @@
 ﻿#include "ecs/WildTrees.h"
 
 #include <algorithm>
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <vector>
 
+#include "core/AirTransport.h"
 #include "core/Random.h"
 #include "core/Treeman.h"
 #include "core/Gorynych.h"
@@ -48,9 +50,11 @@ namespace ECS::wild_trees
       auto& registry = simulation.GetRegistry();
       const auto& grid = simulation.GetGrid();
       const int width = grid.GetWidth(), height = grid.GetHeight();
-      const auto layer = Navigation::LayerOfUnit(registry, grid, Core::PLAYER_GAIA, wildId);
+      const bool isAircraft = Core::air_transport::isUnit(wildId);
+      const auto layer = isAircraft ? Physics::kLand : Navigation::LayerOfUnit(registry, grid, Core::PLAYER_GAIA, wildId);
       std::vector<uint8_t> occupied(static_cast<std::size_t>(width) * height, 0);
       const auto radius = Core::Rules::Unit(wildId)->size_x;
+      const int aircraftReach = Physics::TileOf(radius);
       for (const auto entity : registry.view<const c::Health, const c::Transform>())
       {
         const auto& at = registry.get<c::Transform>(entity).position;
@@ -75,6 +79,14 @@ namespace ECS::wild_trees
           if (occupied[static_cast<std::size_t>(y) * width + x] || !grid.Passable(layer, x, y)) continue;
           const auto terrain = grid.GetTile(x, y).terrain;
           if (terrain == Core::TerrainType::ShallowWater || terrain == Core::TerrainType::Swamp) continue;
+          if (isAircraft)
+          {
+            bool isDry = true;
+            for (int ty = y - aircraftReach; ty <= y + aircraftReach && isDry; ++ty)
+              for (int tx = x - aircraftReach; tx <= x + aircraftReach && isDry; ++tx)
+                isDry = grid.IsWalkable(tx, ty) && !grid.IsBlocked(tx, ty);
+            if (!isDry) continue;
+          }
           if (std::any_of(simulation.player_starts.begin(), simulation.player_starts.end(), [&](const auto& start)
               { return distanceSquared(x, y, start.first, start.second) < startDistance; })) continue;
           const int region = Pathfinding::RegionAt(grid, x, y, layer);
@@ -88,10 +100,11 @@ namespace ECS::wild_trees
       std::vector<int64_t> distances(candidates.size(), std::numeric_limits<int64_t>::max());
       std::vector<std::pair<int, int>> chosen;
       chosen.reserve(wildCount);
+      const int minimumSpacing = isAircraft ? 2 * aircraftReach + 1 : 0;
       for (int count = 0; count < wildCount && !candidates.empty(); ++count)
       {
         const auto best = std::max_element(distances.begin(), distances.end());
-        if (*best < 0) break;
+        if (*best < static_cast<int64_t>(minimumSpacing) * minimumSpacing) break;
         const auto index = static_cast<std::size_t>(best - distances.begin());
         const auto at = candidates[index];
         chosen.push_back(at);
@@ -108,7 +121,7 @@ namespace ECS::wild_trees
         const auto entity = Units::Spawn(registry, wildId, Core::PLAYER_GAIA, {Fixed32(x), Fixed32(y)});
         if (entity == entt::null)
           std::cerr << "[WildTrees] Cannot spawn registered wild_unit_id=" << wildId << '\n';
-        else if (wildId == Core::trojan_horse::unitId)
+        else if (isAircraft || wildId == Core::trojan_horse::unitId)
           registry.emplace<c::Grazer>(entity, c::Grazer{{Fixed32(x), Fixed32(y)}});
       }
     }
@@ -123,6 +136,10 @@ namespace ECS::wild_trees
     populateKind(simulation, tree::wildUnitId, options.m_treemanCount, trees.m_wildStartDistance, 0x57414C4B54524545ull);
     populateKind(simulation, Core::gorynych::wildUnitId, options.m_gorynychCount, dragons.m_wildStartDistance, 0x474F52594E594348ull);
     populateKind(simulation, Core::trojan_horse::unitId, options.m_trojanHorseCount, trees.m_wildStartDistance, 0x54524F4A414E484Full);
+    constexpr uint64_t aircraftSalt = 0x4149524352414654ull;
+    for (int index = 0; index < Core::air_transport::unitCount; ++index)
+      populateKind(simulation, Core::air_transport::firstUnit + index, options.m_aircraftCounts[index],
+        trees.m_wildStartDistance, aircraftSalt + index);
   }
 
   void adopt(entt::registry& registry)
@@ -135,25 +152,28 @@ namespace ECS::wild_trees
     }();
     claimed.clear();
     for (const auto entity : registry.view<const c::Grazer, const c::Identity, const c::Owner>())
-      if ((registry.get<c::Identity>(entity).unit_id == tree::wildUnitId ||
-           registry.get<c::Identity>(entity).unit_id == Core::gorynych::wildUnitId ||
-           registry.get<c::Identity>(entity).unit_id == Core::trojan_horse::unitId) &&
+    {
+      const int id = registry.get<c::Identity>(entity).unit_id;
+      if ((id == tree::wildUnitId || id == Core::gorynych::wildUnitId ||
+           id == Core::trojan_horse::unitId || Core::air_transport::isUnit(id)) &&
           registry.get<c::Owner>(entity).player_id != Core::PLAYER_GAIA && Combat::Alive(registry, entity))
         claimed.push_back(entity);
+    }
     std::sort(claimed.begin(), claimed.end());
     for (const auto entity : claimed)
     {
       const auto player = registry.get<c::Owner>(entity).player_id;
-      if (registry.get<c::Identity>(entity).unit_id == Core::trojan_horse::unitId)
+      const int id = registry.get<c::Identity>(entity).unit_id;
+      if (id == Core::trojan_horse::unitId || Core::air_transport::isUnit(id))
       {
         registry.remove<c::Grazer>(entity);
         constexpr auto modes = Core::Rules::StorageMode::Permanent | Core::Rules::StorageMode::WhileAlive;
-        Players::Contribute(registry, Core::PLAYER_GAIA, Core::trojan_horse::unitId, modes, -1);
-        Players::Contribute(registry, player, Core::trojan_horse::unitId, modes, +1);
-        Score::UnitCreated(registry, player, Core::trojan_horse::unitId);
+        Players::Contribute(registry, Core::PLAYER_GAIA, id, modes, -1);
+        Players::Contribute(registry, player, id, modes, +1);
+        Score::UnitCreated(registry, player, id);
         continue;
       }
-      const int unitId = registry.get<c::Identity>(entity).unit_id == tree::wildUnitId ? tree::unitId : Core::gorynych::unitId;
+      const int unitId = id == tree::wildUnitId ? tree::unitId : Core::gorynych::unitId;
       Units::Become(registry, entity, unitId);
       registry.remove<c::Grazer>(entity);
       registry.emplace_or_replace<c::Combat>(entity);

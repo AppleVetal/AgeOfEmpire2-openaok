@@ -26,6 +26,7 @@
 #include "ecs/components/Doppelganger.h"
 #include "ecs/components/Combat.h"
 #include "ecs/components/Health.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/components/Transform.h"
 #include "ecs/components/Identity.h"
 #include "ecs/components/MinimapMarker.h"
@@ -39,6 +40,8 @@
 #include "core/Treeman.h"
 #include "core/TrojanHorse.h"
 #include "core/Gorynych.h"
+#include "core/AirTransport.h"
+#include "ecs/AirOrders.h"
 #include "core/Worldcraft.h"
 #include "ecs/BuildingGeometry.h"
 #include "ecs/Buildings.h"
@@ -275,6 +278,8 @@ int TreasonButton() {
 
 // The page the command grid shows: the unit's own commands, or a build menu.
 constexpr int kPageRoot = 0;   // not an InterfaceKind: the unit's own commands
+constexpr int kAirWorkshopPage = 120;
+constexpr int kAirCargoPage = 121;
 
 // The little state the interface itself owns. Kept in one place so both the
 // drawing and the clicking see the same thing.
@@ -1667,8 +1672,38 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
         }
     }
 
+    const auto* selectedId = registry.try_get<ECS::Components::Identity>(selected);
+    const bool isAircraft = registry.all_of<ECS::Components::Aircraft>(selected) && selectedId != nullptr;
+    auto airOrder = [&](int slot, int frame, Core::AirAction action, int resource = -1) {
+        if (auto* command = order(slot, CommandKind::AirOrder, frame, -1)) {
+            command->choice = static_cast<int>(action);
+            command->m_airResource = resource;
+        }
+    };
+    const bool cargoPage = isAircraft && HudState().page == kAirCargoPage;
+    if (isAircraft && selected_units == 1 && !cargoPage) {
+        using Core::air_transport::Kind;
+        const int id = selectedId->unit_id;
+        if (id == Core::air_transport::unitOf(Kind::Balloon)) airOrder(11, kIconGatherPoint, Core::AirAction::Beacon);
+        if (id == Core::air_transport::unitOf(Kind::Carpet)) airOrder(11, kIconHeal, Core::AirAction::Rescue);
+        if (id == Core::air_transport::unitOf(Kind::Dirigible)) page_switch(11, kIconBuildEconomic, kAirCargoPage, -1);
+        if (id == Core::air_transport::unitOf(Kind::Platform)) airOrder(11, kIconUnload, Core::AirAction::Precision);
+        if (ECS::air_orders::isDamaged(registry, selected) && registry.get<ECS::Components::Aircraft>(selected).m_isAirborne)
+            airOrder(14, kIconUnload, Core::AirAction::Emergency);
+    }
     const auto& unit_rules = Core::Rules::Get().units;
-    if (registry.all_of<ECS::Components::WorldJob>(selected)) {
+    if (cargoPage) {
+        namespace R = Core::Rules;
+        if (ECS::air_orders::cargoSpace(registry, selected) == 0) {
+            airOrder(1, kIconCommodity[0], Core::AirAction::Load, R::Res::Food);
+            airOrder(2, kIconCommodity[1], Core::AirAction::Load, R::Res::Wood);
+            airOrder(3, kIconCommodity[2], Core::AirAction::Load, R::Res::Stone);
+            airOrder(4, 20, Core::AirAction::Load, R::Res::Gold);
+        } else {
+            airOrder(1, kIconUnload, Core::AirAction::Deliver);
+        }
+        page_switch(kSlotCancel, kIconCancel, kPageRoot, 4911);
+    } else if (registry.all_of<ECS::Components::WorldJob>(selected)) {
         BindHotkey(order(kSlotUnitDelete, CommandKind::Delete, kIconDelete, 4941),
                    Core::Hotkeys::kUnitCommands, Core::Hotkeys::kDelete);
     } else if (const auto* own_worker = registry.try_get<ECS::Components::Worker>(selected);
@@ -1823,7 +1858,7 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
         garrison();
     } else if (const auto* combat = registry.try_get<ECS::Components::Combat>(selected);
                combat != nullptr && !registry.all_of<ECS::Components::Building>(selected) &&
-               (!ECS::transport_combat::isHorse(registry, selected) ||
+               (!ECS::transport_combat::hasPassengerWeapons(registry, selected) ||
                 ECS::transport_combat::fightingRules(registry, selected) != nullptr)) {
         // A trebuchet set up packs again, its Pack where another unit's
         // standing orders go.
@@ -1838,7 +1873,9 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
         // the formations are advanced commands; delete and garrison are always
         // there.
         namespace HK = Core::Hotkeys;
-        if (ECS::Garrisons::IsTransport(registry, selected) && ECS::Garrisons::Count(registry, selected) > 0)
+        if (ECS::Garrisons::IsTransport(registry, selected) &&
+            (Core::air_transport::isUnit(registry.get<ECS::Components::Identity>(selected).unit_id) ||
+             ECS::Garrisons::Count(registry, selected) > 0))
         {
           auto* command = order(kSlotUnload, CommandKind::Unload, kIconUnload, 4907);
           if (command != nullptr) command->unit_id = registry.get<ECS::Components::Identity>(selected).unit_id;
@@ -1925,7 +1962,8 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
             }
         }
         if (ECS::Garrisons::IsTransport(registry, selected) &&
-            ECS::Garrisons::Count(registry, selected) > 0) {
+            (Core::air_transport::isUnit(registry.get<ECS::Components::Identity>(selected).unit_id) ||
+             ECS::Garrisons::Count(registry, selected) > 0)) {
             auto* command = order(kSlotUnload, CommandKind::Unload, kIconUnload, 4907);
             if (command != nullptr) command->unit_id = registry.get<ECS::Components::Identity>(selected).unit_id;
             BindHotkey(command, HK::kUnitCommands, HK::kUnload);
@@ -1968,9 +2006,19 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
             }
         }
         hotkey_group = Core::Hotkeys::buildingGroup(building_id);
-        if (finished) {
+        const bool airWorkshop = building_id == Core::air_transport::workshop;
+        if (finished && airWorkshop && HudState().page == kAirWorkshopPage) {
+            for (int i = 0; i < Core::air_transport::unitCount; ++i) {
+                place(Core::air_transport::firstUnit + i, false, shared_room);
+                const int tech = Core::air_transport::firstResearch + i;
+                if (ECS::Techs::Available(registry, LocalViewer(), tech)) research(tech, shared_room);
+            }
+            page_switch(kSlotCancel, kIconCancel, kPageRoot, 4911);
+        } else if (finished) {
+            if (airWorkshop) page_switch(10, kIconBuildMilitary, kAirWorkshopPage, -1);
             bool trains = false;
             for (int unit_id = 0; unit_id < static_cast<int>(unit_rules.size()); ++unit_id) {
+                if (Core::air_transport::isUnit(unit_id)) continue;
                 const auto* rules = ECS::Players::UnitOf(registry, LocalViewer(), unit_id);
                 if (!rules || !rules->enabled || rules->train_loc != building_id) continue;
                 place(unit_id, false, shared_room);
@@ -1982,7 +2030,7 @@ int UIRenderer::BuildCommands(ECS::Simulation& sim, int win_w, int win_h,
                            Core::Hotkeys::kUnitCommands, Core::Hotkeys::kGatherPoint);
             }
             for (int tech_id : ECS::Techs::ResearchableAt(registry, LocalViewer(), building_id)) {
-                research(tech_id, shared_room);
+                if (!Core::air_transport::isResearch(tech_id)) research(tech_id, shared_room);
             }
             // The next age is offered from the start, greyed until its
             // requirements are met -- unlike any other technology, which stays
@@ -2152,6 +2200,8 @@ UIRenderer::Action UIRenderer::ActivateCommand(const Command& command) {
         return Action::Heal;
     case CommandKind::Unload:
         return Action::Unload;
+    case CommandKind::AirOrder:
+        return Action::AirOrder;
     case CommandKind::GatherPoint:
         return Action::GatherPoint;
     case CommandKind::RemoveGatherPoint:
@@ -2372,8 +2422,16 @@ void DrawCommandPanel(SDL_Renderer* sdl_r, ECS::Simulation& sim, int win_w, int 
         const bool pressed = (held && Inside(cmd.rect, mx, my)) ||
             (cmd.kind == UIRenderer::CommandKind::EarthworkHeight && cmd.height == HudState().earthworkHeight) ||
             (cmd.kind == UIRenderer::CommandKind::WaterWidth && cmd.m_width == HudState().m_waterWidth);
-        DrawIcon(sdl_r, cmd.icon_slp, cmd.icon_frame, SDL_Rect{x + 2, y + 2, 36, 36},
-                 LocalViewer(), cmd.enabled ? 255 : 110);
+        const SDL_Rect icon{x + 2, y + 2, 36, 36};
+        if (cmd.kind == UIRenderer::CommandKind::SwitchPage && cmd.target_page == kAirWorkshopPage)
+            drawAddonIcon(sdl_r, icon, LocalViewer(), 255, Core::air_transport::firstGraphic);
+        else if (cmd.kind == UIRenderer::CommandKind::Research && Core::air_transport::isResearch(cmd.tech_id))
+            drawAddonIcon(sdl_r, icon, LocalViewer(), cmd.enabled ? 255 : 110,
+                          Core::air_transport::firstGraphic + cmd.tech_id - Core::air_transport::firstResearch);
+        else if (cmd.kind == UIRenderer::CommandKind::Produce && Core::air_transport::isUnit(cmd.unit_id))
+            drawAddonIcon(sdl_r, icon, LocalViewer(), cmd.enabled ? 255 : 110, Core::air_transport::graphicOf(cmd.unit_id));
+        else
+            DrawIcon(sdl_r, cmd.icon_slp, cmd.icon_frame, icon, LocalViewer(), cmd.enabled ? 255 : 110);
         Bevel(sdl_r, x, y, 40, 40, pressed);
         if (cmd.kind == UIRenderer::CommandKind::PlantTree && Core::isUnitConstruction(cmd.jobKind)) {
             Fill(sdl_r, x + 3, y + 3, 34, 34, kBlack);
@@ -2523,6 +2581,8 @@ void DrawUnitPanel(SDL_Renderer* sdl_r, ECS::Simulation& sim, int win_w, int win
         drawAddonIcon(sdl_r, SDL_Rect{layout.portrait.x, layout.portrait.y, 36, 36}, owner, 255, Core::trojan_horse::idleGraphic);
     else if (Core::gorynych::isUnit(unit_id))
         drawAddonIcon(sdl_r, SDL_Rect{layout.portrait.x, layout.portrait.y, 36, 36}, owner, 255, Core::gorynych::idleGraphic);
+    else if (Core::air_transport::isUnit(unit_id))
+        drawAddonIcon(sdl_r, SDL_Rect{layout.portrait.x, layout.portrait.y, 36, 36}, owner, 255, Core::air_transport::graphicOf(unit_id));
     else if (unit_id == Core::treeman::unitId || unit_id == Core::treeman::wildUnitId)
         drawAddonIcon(sdl_r, SDL_Rect{layout.portrait.x, layout.portrait.y, 36, 36}, owner);
     else DrawIcon(sdl_r, IconSheetFor(unit_id), ui->icon,
@@ -2582,7 +2642,7 @@ void DrawUnitPanel(SDL_Renderer* sdl_r, ECS::Simulation& sim, int win_w, int win
     // Who is sheltering inside, of how many it holds.
     if (UIRenderer::ShowsGarrison(registry, selected)) {
         const int room = ECS::Garrisons::Capacity(registry, selected);
-        const int inside = ECS::Garrisons::Count(registry, selected);
+        const int inside = ECS::Garrisons::Count(registry, selected) + ECS::air_orders::cargoSpace(registry, selected);
         StatLine(sdl_r, layout, row++, kStatGarrison,
                  std::to_string(inside) + "/" + std::to_string(room));
     }
@@ -2604,12 +2664,18 @@ void DrawUnitPanel(SDL_Renderer* sdl_r, ECS::Simulation& sim, int win_w, int win
             const int y = static_cast<int>(slot.rect.y);
             const bool pressed = held && Inside(slot.rect, mx, my);
             const SDL_Rect icon = {x + 2, y + 2, 36, 36};
-            if (slot.tech) {
+            if (slot.tech && Core::air_transport::isResearch(slot.id)) {
+                drawAddonIcon(sdl_r, icon, LocalViewer(), 255,
+                              Core::air_transport::firstGraphic + slot.id - Core::air_transport::firstResearch);
+            } else if (slot.tech) {
                 if (const auto* tech = Core::Rules::Tech(slot.id)) {
                     DrawIcon(sdl_r, cfg.ResearchIconSlp(), tech->icon, icon, LocalViewer(), 255);
                 }
             } else if (const auto* item = ECS::Players::UnitOf(registry, LocalViewer(), slot.id)) {
-                DrawIcon(sdl_r, IconSheetFor(slot.id), item->icon, icon, LocalViewer(), 255);
+                if (Core::air_transport::isUnit(slot.id))
+                    drawAddonIcon(sdl_r, icon, LocalViewer(), 255, Core::air_transport::graphicOf(slot.id));
+                else
+                    DrawIcon(sdl_r, IconSheetFor(slot.id), item->icon, icon, LocalViewer(), 255);
             }
             Bevel(sdl_r, x, y, 40, 40, pressed);
             if (slot.count > 1) {
@@ -2684,6 +2750,8 @@ void DrawSelectionCards(SDL_Renderer* sdl_r, ECS::Simulation& sim, int win_w, in
                 drawAddonIcon(sdl_r, SDL_Rect{r.x + 2, r.y + 2, r.w - 4, r.h - 4}, owner, 255, Core::trojan_horse::idleGraphic);
             else if (Core::gorynych::isUnit(unit_id))
                 drawAddonIcon(sdl_r, SDL_Rect{r.x + 2, r.y + 2, r.w - 4, r.h - 4}, owner, 255, Core::gorynych::idleGraphic);
+            else if (Core::air_transport::isUnit(unit_id))
+                drawAddonIcon(sdl_r, SDL_Rect{r.x + 2, r.y + 2, r.w - 4, r.h - 4}, owner, 255, Core::air_transport::graphicOf(unit_id));
             else if (unit_id == Core::treeman::unitId || unit_id == Core::treeman::wildUnitId)
                 drawAddonIcon(sdl_r, SDL_Rect{r.x + 2, r.y + 2, r.w - 4, r.h - 4}, owner);
             else DrawIcon(sdl_r, IconSheetFor(unit_id), ui->icon,
@@ -2709,6 +2777,13 @@ const UIRenderer::Command* HoveredCommand(const UIRenderer::Command* commands, i
 } // namespace
 
 std::string UIRenderer::CommandHelp(ECS::Simulation& sim, const Command& command) {
+    if (command.kind == CommandKind::SwitchPage && command.target_page == kAirWorkshopPage)
+        return Core::worldcraft::text("air_menu");
+    if (command.kind == CommandKind::SwitchPage && command.target_page == kAirCargoPage)
+        return Core::worldcraft::text("air_cargo_menu");
+    if (command.kind == CommandKind::AirOrder)
+        return Core::worldcraft::text(Core::air_transport::actionText(static_cast<Core::AirAction>(command.choice),
+                                                                    command.m_airResource));
     if (command.kind == CommandKind::SwitchPage && command.target_page == waterworkPage)
         return Core::worldcraft::text("waterwork_menu");
     if (command.kind == CommandKind::WaterWidth)
@@ -2764,6 +2839,10 @@ std::string UIRenderer::CommandHelp(ECS::Simulation& sim, const Command& command
             : help.substr(0, at) + std::to_string(command.label) + help.substr(at + 2);
     } else if (command.kind == CommandKind::Unload && command.unit_id == Core::trojan_horse::unitId) {
         text = Core::trojan_horse::settings().m_unloadHelp;
+    } else if (command.kind == CommandKind::Unload && Core::air_transport::isUnit(command.unit_id)) {
+        text = Core::worldcraft::text("air_unload_help");
+        if (command.unit_id == Core::air_transport::unitOf(Core::air_transport::Kind::Longboat))
+            text += " " + Core::worldcraft::text("air_smoke");
     } else if (command.name_string >= 0) {
         text = Core::Strings::Get(command.name_string);
     }

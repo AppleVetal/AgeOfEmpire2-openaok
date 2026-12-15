@@ -459,6 +459,20 @@ struct PlantLayoutCommand
   int32_t m_width = 1;
 };
 
+enum class AirAction : uint8_t { Rescue, Beacon, Load, Deliver, Emergency, Precision };
+
+// Передаёт приказ воздушному транспорту и его цель либо точку на карте.
+struct AirCommand
+{
+  entt::entity aircraft = entt::null;
+  AirAction action = AirAction::Rescue;
+  entt::entity target = entt::null;
+  Fixed32 x{};
+  Fixed32 y{};
+  int resource = -1;
+  PlayerId player = PLAYER_GAIA;
+};
+
 using Command = std::variant<MoveCommand, GatherCommand, AttackCommand,
                              BuildCommand, DeleteCommand, TrainCommand,
                              CancelTrainCommand, ResearchCommand, RallyCommand,
@@ -473,6 +487,6 @@ using Command = std::variant<MoveCommand, GatherCommand, AttackCommand,
                              ComputerResourceCommand, SelectionCommand,
                              WaypointCommand, TreasonCommand, DropOffCommand,
                              BackToWorkCommand, FormCommand, DisbandCommand,
-                             DifficultyCommand, WorldJobCommand, CancelWorldJobCommand, PlantLayoutCommand>;
+                             DifficultyCommand, WorldJobCommand, CancelWorldJobCommand, PlantLayoutCommand, AirCommand>;
 
 } // namespace Core

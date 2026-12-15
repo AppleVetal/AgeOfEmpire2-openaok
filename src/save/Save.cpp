@@ -53,6 +53,7 @@
 #include "ecs/components/Resource.h"
 #include "ecs/components/Selectable.h"
 #include "ecs/components/Sight.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/components/Sprite.h"
 #include "ecs/components/SpritePieces.h"
 #include "ecs/components/Trader.h"
@@ -72,7 +73,7 @@ namespace C = ECS::Components;
 
 constexpr char kMagic[8] = {'A', 'O', 'K', 'C', 'S', 'A', 'V', 'E'};
 // The save format's version; a save of any other version is refused.
-constexpr uint32_t kVersion = 19;
+constexpr uint32_t kVersion = 22;
 
 // Plain data goes out as it lies in memory.
 template <typename T>
@@ -219,6 +220,8 @@ struct In {
 // is read back, and what Uncovered checks the registry against.
 template <typename F>
 void EachComponent(F&& f) {
+    f.template operator()<C::Aircraft>("Aircraft");
+    f.template operator()<C::AirMarker>("AirMarker");
     f.template operator()<C::Animation>("Animation");
     f.template operator()<C::Assaulting>("Assaulting");
     f.template operator()<C::Boarding>("Boarding");

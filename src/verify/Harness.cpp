@@ -7,6 +7,8 @@
 
 namespace Verify {
 
+bool CheckAirTransport();
+
 uint64_t Fingerprint(const entt::registry& registry) {
     return ECS::Digest::Of(registry);
 }
@@ -28,6 +30,7 @@ int Run(int ticks) {
     if (runs("rivernet")) ok &= CheckRiversNetwork();
     if (runs("treeman")) ok &= CheckTreeman();
     if (runs("transport")) ok &= CheckTransport();
+    if (runs("airtransport")) ok &= CheckAirTransport();
     if (runs("gorynych")) ok &= CheckGorynych();
     if (runs("worldjobs")) ok &= CheckWorldJobs();
     if (runs("earthworks")) ok &= CheckEarthworks();

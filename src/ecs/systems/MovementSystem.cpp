@@ -6,6 +6,7 @@
 #include "core/FixedMath.h"
 #include "ecs/Combat.h"
 #include "ecs/Flight.h"
+#include "ecs/AirOrders.h"
 #include "ecs/Navigation.h"
 #include "ecs/Players.h"
 #include "ecs/components/Identity.h"
@@ -283,6 +284,12 @@ void MovementSystem::Update(entt::registry& registry, const Physics::Grid& grid,
                                 : Physics::Keyed(rules != nullptr ? grid.LayerOf(rules->terrain_restriction) : Physics::kLand,
                                                  owner != nullptr ? owner->player_id : Core::PLAYER_GAIA);
         const Core::Fixed32 radius = rules != nullptr ? rules->size_x : Core::Fixed32(0);
+        auto* aircraft = registry.try_get<Components::Aircraft>(entity);
+        if (aircraft != nullptr && !aircraft->m_isAirborne) {
+            flight::setAirborne(registry, entity, true);
+            aircraft->m_windLeft = air_orders::hasUpgrade(registry, entity, Core::air_transport::Kind::Carpet)
+                ? Core::Fixed32(3) : Core::Fixed32(0);
+        }
         const bool isFlying = flight::isFlying(registry, entity);
 
         // Near a corner with the next one in sight, the corner is cut.
@@ -298,6 +305,11 @@ void MovementSystem::Update(entt::registry& registry, const Physics::Grid& grid,
         }
 
         Core::Fixed32 step = StepLength(identity != nullptr && owner != nullptr, rules, fixed_dt_ms);
+        if (aircraft != nullptr) {
+            if (air_orders::isDamaged(registry, entity)) step = step * Core::Fixed32(7) / Core::Fixed32(10);
+            const Core::Fixed32 maxBonus = aircraft->m_windLeft * Core::Fixed32(3) / Core::Fixed32(13);
+            step = step + std::min(maxBonus, step * Core::Fixed32(3) / Core::Fixed32(10));
+        }
         if (path.speed_cap.value > 0) {
             step = Core::FixedMath::Min(
                 step, path.speed_cap * Core::Fixed32(fixed_dt_ms) / Core::Fixed32(1000));
@@ -368,6 +380,10 @@ void MovementSystem::Update(entt::registry& registry, const Physics::Grid& grid,
         if (!isFlying && traffic != nullptr && !blocked) {
             at = KeptApart(*traffic, grid, layer, entity, path.target, transform.position, at, radius);
             if (aimed) arrived = in_range(at);
+        }
+        if (aircraft != nullptr && aircraft->m_windLeft.value > 0) {
+            const auto moved = Core::FixedMath::Distance(at.x - transform.position.x, at.y - transform.position.y);
+            aircraft->m_windLeft = std::max(Core::Fixed32(0), aircraft->m_windLeft - moved);
         }
         transform.position = at;
         if (heading.x.value != 0 || heading.y.value != 0) {

@@ -54,6 +54,7 @@
 #include "systems/MovementSystem.h"
 #include "systems/WorkerSystem.h"
 #include "ecs/WorldJobs.h"
+#include "ecs/AirOrders.h"
 #include "ecs/WildTrees.h"
 
 namespace ECS {
@@ -149,9 +150,7 @@ void SpawnStartingUnits(entt::registry& registry, Physics::Grid& grid,
 } // namespace
 
 void Simulation::Init(const Core::GameSetup& game) {
-    for (const int count : {game.m_worldOptions.m_gorynychCount, game.m_worldOptions.m_treemanCount,
-                           game.m_worldOptions.m_trojanHorseCount})
-      if (count < 0 || count > Core::maxWorldUnitCount)
+    if (!game.m_worldOptions.hasValidCounts())
         throw std::invalid_argument("world unit count must be between 0 and " + std::to_string(Core::maxWorldUnitCount));
     setup = game;
     // A random map game's computer players take the colours nobody chose; a
@@ -321,6 +320,7 @@ void Simulation::Update(int32_t dt_ms) {
     world_jobs::update(registry, grid, dt_ms);
     { Core::Costs::Scope cost(Core::Costs::Part::Trade); Trade::Update(registry, grid, dt_ms); }
     { Core::Costs::Scope cost(Core::Costs::Part::Garrisons); Garrisons::Update(registry, grid, dt_ms); }
+    air_orders::update(registry, grid, dt_ms);
     { Core::Costs::Scope cost(Core::Costs::Part::Duties); Duties::Update(registry, grid, dt_ms); }
     { Core::Costs::Scope cost(Core::Costs::Part::Monks); Monks::Update(registry, grid, dt_ms); }
     { Core::Costs::Scope cost(Core::Costs::Part::Relics); Relics::Update(registry, grid, dt_ms); }

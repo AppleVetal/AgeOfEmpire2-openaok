@@ -72,6 +72,7 @@ entt::entity Spawn(entt::registry& registry, int unit_id, Core::PlayerId player,
     registry.emplace<Components::Selectable>(unit,
         Components::Selectable{.is_selected = false, .radius = 1, .priority = 1});
     registry.emplace<Components::Health>(unit, hp, hp);
+    if (Core::air_transport::isUnit(unit_id)) registry.emplace<Components::Aircraft>(unit);
     registry.emplace<Components::Sight>(unit, sight);
     registry.emplace<Components::Owner>(unit, player);
     // A villager works; so does anything else whose tasks gather -- a fishing
