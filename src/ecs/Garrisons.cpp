@@ -223,6 +223,20 @@ bool canLandAircraft(const entt::registry& registry, const Physics::Grid& grid,
   return true;
 }
 
+bool isLandingReserved(const entt::registry& registry, entt::entity aircraft, Components::Vector2D at)
+{
+  constexpr Core::Fixed32 spacing(2);
+  const auto owner = OwnerOf(registry, aircraft);
+  const auto landings = registry.view<const Components::Landing, const Components::Aircraft>();
+  for (const auto other : landings)
+  {
+    if (other == aircraft || OwnerOf(registry, other) != owner) continue;
+    const auto site = landings.get<const Components::Landing>(other).at;
+    if (Core::FixedMath::ChebyshevDistance(site.x - at.x, site.y - at.y) < spacing) return true;
+  }
+  return false;
+}
+
 void callAircraft(entt::registry& registry, const Physics::Grid& grid,
                   entt::entity aircraft, entt::entity unit)
 {
@@ -265,6 +279,17 @@ int Disembark(entt::registry& registry, const Physics::Grid& grid, entt::entity 
     if (isLand)
     {
       const auto centre = registry.get<Components::Transform>(ship).position;
+      if (isAir)
+      {
+        // Keep incoming aircraft's landing sites clear of disembarking passengers.
+        const auto landings = registry.view<const Components::Landing, const Components::Aircraft>();
+        for (const auto other : landings)
+        {
+          if (other == ship || OwnerOf(registry, other) != OwnerOf(registry, ship)) continue;
+          placed.push_back(landings.get<const Components::Landing>(other).at);
+          radii.push_back(Navigation::RadiusOf(registry, other));
+        }
+      }
       for (auto entity : registry.view<const Components::Transform, const Components::Health>())
       {
         if (entity == ship || !Combat::Alive(registry, entity) ||
@@ -545,22 +570,11 @@ bool IsTransport(const entt::registry& registry, entt::entity holder) {
       registry.all_of<Components::Transform, Components::Health>(holder) && Combat::Alive(registry, holder);
 }
 
-void Unload(entt::registry& registry, const Physics::Grid& grid, entt::entity transport,
-            Components::Vector2D at) {
-    if (!IsTransport(registry, transport)) return;
-    if (registry.all_of<Components::Aircraft>(transport)) {
-        if (LandAircraft(registry, grid, transport, at, false)) air_orders::cancel(registry, transport);
-        return;
-    } else if (Count(registry, transport) == 0) {
-        return;
-    }
-    registry.emplace_or_replace<Components::Landing>(transport, Components::Landing{at});
-    Drop(registry, transport);
-}
-
-std::optional<Components::Vector2D> AirLandingSite(const entt::registry& registry,
+namespace
+{
+std::optional<Components::Vector2D> findAirLandingSite(const entt::registry& registry,
     const Physics::Grid& grid, entt::entity aircraft, Components::Vector2D near, int reach,
-    entt::entity passenger)
+    entt::entity passenger, bool isGroup)
 {
   if (!registry.valid(aircraft) || !registry.all_of<Components::Aircraft, Components::Identity>(aircraft) ||
       (passenger != entt::null && !registry.valid(passenger))) return std::nullopt;
@@ -582,6 +596,7 @@ std::optional<Components::Vector2D> AirLandingSite(const entt::registry& registr
         const Components::Vector2D at{Core::Fixed32(x), Core::Fixed32(y)};
         const auto distance = Core::FixedMath::Distance(at.x - near.x, at.y - near.y);
         if ((best && distance >= bestDistance) ||
+            (isGroup && (distance > Core::Fixed32(reach) || isLandingReserved(registry, aircraft, at))) ||
             (region >= 0 && Pathfinding::RegionAt(grid, x, y, layer) != region) ||
             !canLandAircraft(registry, grid, aircraft, at)) continue;
         best = at;
@@ -590,6 +605,35 @@ std::optional<Components::Vector2D> AirLandingSite(const entt::registry& registr
     }
   }
   return best;
+}
+}
+
+void Unload(entt::registry& registry, const Physics::Grid& grid, entt::entity transport,
+            Components::Vector2D at) {
+    if (!IsTransport(registry, transport)) return;
+    if (registry.all_of<Components::Aircraft>(transport)) {
+        if (isLandingReserved(registry, transport, at))
+        {
+          constexpr int groupReach = 6;
+          if (!canLandAircraft(registry, grid, transport, at)) return;
+          const auto site = findAirLandingSite(registry, grid, transport, at, groupReach, entt::null, true);
+          if (!site) return;
+          at = *site;
+        }
+        if (LandAircraft(registry, grid, transport, at, false)) air_orders::cancel(registry, transport);
+        return;
+    } else if (Count(registry, transport) == 0) {
+        return;
+    }
+    registry.emplace_or_replace<Components::Landing>(transport, Components::Landing{at});
+    Drop(registry, transport);
+}
+
+std::optional<Components::Vector2D> AirLandingSite(const entt::registry& registry,
+    const Physics::Grid& grid, entt::entity aircraft, Components::Vector2D near, int reach,
+    entt::entity passenger)
+{
+  return findAirLandingSite(registry, grid, aircraft, near, reach, passenger, false);
 }
 
 bool LandAircraft(entt::registry& registry, const Physics::Grid& grid, entt::entity aircraft,
@@ -807,6 +851,11 @@ void Update(entt::registry& registry, const Physics::Grid& grid, int32_t dt_ms) 
         const auto* route = registry.try_get<Components::Path>(unit);
         if (route != nullptr && route->current_waypoint_index < route->waypoints.size()) continue;
         if (isMobileHolder(registry, building)) {
+            if (isAircraft && registry.all_of<Components::Landing>(building))
+            {
+              const auto& aircraft = registry.get<Components::Aircraft>(building);
+              if (aircraft.m_service == Components::AirService::Rescue && aircraft.m_target == unit) continue;
+            }
             // A ship may still be out at sea: the unit walks to the shore
             // beside it once there is one, and meanwhile the ship comes in.
             boarding.wait_ms -= dt_ms;

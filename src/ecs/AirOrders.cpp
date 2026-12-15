@@ -163,8 +163,8 @@ namespace ECS::air_orders
         return;
       }
       const auto* boarding = registry.valid(target) ? registry.try_get<c::Boarding>(target) : nullptr;
-      if (boarding == nullptr || boarding->building != aircraft ||
-          (state.m_serviceWait -= dtMs) <= 0)
+      if (!registry.all_of<c::Landing>(aircraft)) state.m_serviceWait -= dtMs;
+      if (boarding == nullptr || boarding->building != aircraft || state.m_serviceWait <= 0)
       {
         registry.remove<c::Landing>(aircraft);
         registry.remove<c::Path>(aircraft);
@@ -248,7 +248,8 @@ namespace ECS::air_orders
           !grid.InBounds(Physics::TileOf(command.x), Physics::TileOf(command.y))) return false;
       const c::Vector2D near{command.x, command.y};
       const auto landing = Garrisons::AirLandingSite(registry, grid, aircraft, near, precisionReach);
-      if (!landing || !Garrisons::LandAircraft(registry, grid, aircraft, *landing, false)) return false;
+      if (!landing || distance(*landing, near) > Fixed32(precisionReach) ||
+          !Garrisons::LandAircraft(registry, grid, aircraft, *landing, false)) return false;
       cancel(registry, aircraft);
       return true;
     }

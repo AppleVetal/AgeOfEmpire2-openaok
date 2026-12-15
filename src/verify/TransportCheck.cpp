@@ -710,16 +710,94 @@ namespace Verify
       return nullptr;
     }
 
-    bool advanceAir(entt::registry& registry, Physics::Grid& grid, const auto& reached)
+    bool advanceAir(entt::registry& registry, Physics::Grid& grid, const auto& reached, int maxTicks = 2200)
     {
       constexpr int tickMs = 16;
-      for (int tick = 0; tick < 2200 && !reached(); ++tick)
+      for (int tick = 0; tick < maxTicks && !reached(); ++tick)
       {
         ECS::Systems::MovementSystem::Update(registry, grid, tickMs);
         ECS::Garrisons::Update(registry, grid, tickMs);
         ECS::air_orders::update(registry, grid, tickMs);
       }
       return reached();
+    }
+
+    const char* groupLanding()
+    {
+      constexpr c::Vector2D destination{Fixed32(18), Fixed32(12)};
+      constexpr int archerId = 4;
+      entt::registry registry;
+      Physics::Grid grid(32, 24);
+      std::array<entt::entity, Core::air_transport::unitCount> aircraft{};
+      for (int i = 0; i < Core::air_transport::unitCount; ++i)
+      {
+        const c::Vector2D start{Fixed32(3), Fixed32(3 + 3 * i)};
+        const auto carrier = ECS::Units::Spawn(registry, Core::air_transport::firstUnit + i, 1, start);
+        const auto passenger = ECS::Units::Spawn(registry, archerId, 1, start);
+        if (carrier == entt::null || passenger == entt::null) return "could not create airborne group";
+        ECS::Garrisons::PutInside(registry, passenger, carrier);
+        if (ECS::Garrisons::Count(registry, carrier) != 1) return "group passenger did not board";
+        ECS::flight::setAirborne(registry, carrier, true);
+        aircraft[i] = carrier;
+        ECS::Orders::Execute(registry, grid, Core::UnloadCommand{carrier, destination.x, destination.y, 1});
+      }
+      const auto hasLanded = [&](entt::entity carrier)
+      {
+        return !ECS::flight::isFlying(registry, carrier) && ECS::Garrisons::Count(registry, carrier) == 0;
+      };
+      if (!advanceAir(registry, grid, [&] { return std::all_of(aircraft.begin(), aircraft.end(), hasLanded); }))
+        return "not all six aircraft landed and unloaded at a shared destination";
+      for (const auto carrier : aircraft)
+      {
+        const auto at = registry.get<c::Transform>(carrier).position;
+        if (Core::FixedMath::Distance(at.x - destination.x, at.y - destination.y) > Fixed32(6))
+          return "aircraft landed too far from the group";
+        for (const auto other : aircraft)
+        {
+          const auto point = registry.get<c::Transform>(other).position;
+          if (other != carrier && point.x == at.x && point.y == at.y) return "group landing overlapped";
+        }
+      }
+      return nullptr;
+    }
+
+    const char* precisionLanding()
+    {
+      constexpr int center = 7;
+      constexpr int reach = 2;
+      entt::registry registry;
+      Physics::Grid grid(16, 16);
+      const auto platform = ECS::Units::Spawn(registry, Core::air_transport::unitOf(Core::air_transport::Kind::Platform),
+                                              1, {Fixed32(2), Fixed32(2)});
+      if (platform == entt::null) return "could not create platform";
+      for (int y = -reach; y <= reach; ++y)
+        for (int x = -reach; x <= reach; ++x)
+          if (x * x + y * y <= reach * reach) grid.SetWalkable(center + x, center + y, false);
+      const Core::AirCommand order{platform, Core::AirAction::Precision, entt::null, Fixed32(center), Fixed32(center), -1, 1};
+      if (ECS::air_orders::execute(registry, grid, order)) return "precision landing exceeded two tiles";
+      grid.SetWalkable(center + reach, center, true);
+      if (!ECS::air_orders::execute(registry, grid, order)) return "precision landing rejected the radius boundary";
+      return nullptr;
+    }
+
+    const char* meleeTakeoff()
+    {
+      constexpr int militiaId = 74;
+      entt::registry registry;
+      registry.ctx().emplace<Core::Random>(1);
+      Physics::Grid grid(16, 16);
+      const auto aircraft = ECS::Units::Spawn(registry, Core::air_transport::firstUnit, 1, {Fixed32(7), Fixed32(7)});
+      const auto attacker = ECS::Units::Spawn(registry, militiaId, 2, {Fixed32(8), Fixed32(7)});
+      if (aircraft == entt::null || attacker == entt::null) return "could not create takeoff test units";
+      ECS::Combat::Engage(registry, attacker, aircraft, true);
+      const auto& combat = registry.get<c::Combat>(attacker);
+      if (combat.target != aircraft) return "grounded aircraft could not be targeted";
+      const auto hp = registry.get<c::Health>(aircraft).current_hp;
+      ECS::flight::setAirborne(registry, aircraft, true);
+      ECS::Combat::Update(registry, grid, 16);
+      if (combat.target != entt::null || combat.strike_ms >= 0 || registry.get<c::Health>(aircraft).current_hp != hp)
+        return "melee attack continued after takeoff";
+      return nullptr;
     }
 
     const char* airServices()
@@ -734,14 +812,14 @@ namespace Verify
       entt::registry registry;
       ECS::Players::Setup(registry, game);
       ECS::Diplomacy::Setup(registry, game);
-      Physics::Grid grid(32, 24);
+      Physics::Grid grid(112, 24);
       const int marketId = Core::ConfigManager::Get().GetUnitIdByName("MRKT");
       const auto home = ECS::Buildings::Place(registry, grid, marketId, 1, 5, 6, true);
       const auto ally = ECS::Buildings::Place(registry, grid, marketId, 2, 23, 6, true);
       const auto workshop = ECS::Buildings::Place(registry, grid, Core::air_transport::workshop, 1, 5, 17, true);
       const auto dirigible = ECS::Units::Spawn(registry, unitOf(Kind::Dirigible), 1, {Fixed32(14), Fixed32(6)});
       const auto carpet = ECS::Units::Spawn(registry, unitOf(Kind::Carpet), 1, {Fixed32(13), Fixed32(17)});
-      const auto patient = ECS::Units::Spawn(registry, 4, 1, {Fixed32(23), Fixed32(17)});
+      const auto patient = ECS::Units::Spawn(registry, 4, 1, {Fixed32(103), Fixed32(17)});
       const auto* sender = ECS::Players::Find(registry, 1);
       const auto* receiver = ECS::Players::Find(registry, 2);
       if (home == entt::null || ally == entt::null || workshop == entt::null || dirigible == entt::null ||
@@ -779,10 +857,11 @@ namespace Verify
       const Core::AirCommand rescue{carpet, AirAction::Rescue, patient, {}, {}, -1, 1};
       if (ECS::air_orders::execute(registry, grid, rescue)) return "carpet rescued a healthy unit";
       --registry.get<c::Health>(patient).current_hp;
+      constexpr int rescueLegTicks = 5000;
       if (!ECS::air_orders::execute(registry, grid, rescue) ||
-          !advanceAir(registry, grid, [&] { return registry.all_of<c::Garrisoned>(patient); }))
+          !advanceAir(registry, grid, [&] { return registry.all_of<c::Garrisoned>(patient); }, rescueLegTicks))
         return "carpet did not pick up the wounded archer";
-      if (!advanceAir(registry, grid, [&] { return registry.all_of<c::Transform>(patient); }) ||
+      if (!advanceAir(registry, grid, [&] { return registry.all_of<c::Transform>(patient); }, rescueLegTicks) ||
           registry.get<c::Transform>(patient).position.x > Fixed32(12))
         return "carpet did not bring the wounded archer back to the workshop";
       return nullptr;
@@ -915,19 +994,23 @@ namespace Verify
 
   bool CheckAirTransport()
   {
-    const char* production = airProduction();
-    bool passed = production == nullptr;
-    std::printf("  air_workshop=%s\n", passed ? "ok" : production);
-    const char* services = airServices();
-    std::printf("  air_services=%s\n", services != nullptr ? services : "ok");
-    passed &= services == nullptr;
+    bool passed = true;
+    const auto report = [&](const char* name, const char* failure)
+    {
+      std::printf("  %s=%s\n", name, failure != nullptr ? failure : "ok");
+      passed &= failure == nullptr;
+    };
+    report("air_workshop", airProduction());
+    report("air_services", airServices());
+    report("air_group", groupLanding());
+    report("air_precision", precisionLanding());
+    report("air_takeoff", meleeTakeoff());
     for (int index = 0; index < Core::air_transport::unitCount; ++index)
     {
       const int id = Core::air_transport::firstUnit + index;
       const char* failure = airTransport(id);
       const auto name = Core::ConfigManager::Get().GetUnitDatName(id);
-      std::printf("  %s=%s\n", name.c_str(), failure != nullptr ? failure : "ok");
-      passed &= failure == nullptr;
+      report(name.c_str(), failure);
     }
     std::printf("airtransport=%s\n", passed ? "ok" : "failed");
     return passed;

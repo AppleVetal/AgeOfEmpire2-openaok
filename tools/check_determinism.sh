@@ -1271,6 +1271,12 @@ if [ "$TRANSPORT" != "transport=ok" ]; then
     STATUS=1
 fi
 
+AIRTRANSPORT=$(echo "$OUTPUT" | grep '^airtransport=' || true)
+if [ "$AIRTRANSPORT" != "airtransport=ok" ]; then
+    echo "AIR TRANSPORT FAILED: ${AIRTRANSPORT:-missing verdict}" >&2
+    STATUS=1
+fi
+
 GORYNYCH=$(echo "$OUTPUT" | grep '^gorynych=')
 if [ "$GORYNYCH" != "gorynych=ok" ]; then
     echo "GORYNYCH FAILED: $GORYNYCH" >&2

@@ -1170,6 +1170,13 @@ void Update(entt::registry& registry, Physics::Grid& grid, int32_t dt_ms) {
             // A predator whose prey has died looks round again at once.
             if (Search::Hunts(registry, self)) combat.scan_ms = 0;
         }
+        if (combat.state != CombatState::Idle && !Shoots(*rules) && flight::isFlying(registry, combat.target))
+        {
+          const auto* path = registry.try_get<Components::Path>(self);
+          if (path != nullptr && path->target == combat.target) registry.remove<Components::Path>(self);
+          Disengage(registry, grid, self, combat);
+          continue;
+        }
         // Another player's, whom its owner has since made an ally, is left
         // alone, ordered or not: allies cannot be attacked. (Its own are
         // another matter: a shepherd kills its own sheep.)
