@@ -57,8 +57,8 @@ find_package(SDL2 REQUIRED)
 # per pixel. It ships with every Linux desktop and with Homebrew.
 find_package(Freetype REQUIRED)
 
-file(GLOB_RECURSE SOURCES "src/*.cpp")
-file(GLOB_RECURSE HEADERS "src/*.h" "src/*.hpp")
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
+file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS "src/*.h" "src/*.hpp")
 
 add_executable(OpenAoK ${SOURCES} ${HEADERS})
 

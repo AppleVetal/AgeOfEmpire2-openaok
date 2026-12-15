@@ -6,6 +6,7 @@
 
 #include "ecs/Buildings.h"
 #include "ecs/WorldJobs.h"
+#include "ecs/AirOrders.h"
 #include "ecs/components/WorldJob.h"
 #include "ecs/Chat.h"
 #include "ecs/Cheats.h"
@@ -78,6 +79,7 @@ bool Commands(const entt::registry& registry, entt::entity unit, Core::PlayerId 
 
 // Whatever the unit was doing stops: a new order replaces the old one.
 void DropCurrentJob(entt::registry& registry, entt::entity unit) {
+    air_orders::cancel(registry, unit);
     registry.remove<Components::WorldJobQueue>(unit);
     registry.remove<Components::Boarding>(unit);
     // A job broken off for a fight is given up for whatever comes now.
@@ -782,6 +784,11 @@ void Execute(entt::registry& registry, Physics::Grid& grid, const Core::Command&
                 if (!Relics::Fetch(registry, cmd.unit, cmd.target)) {
                     Relics::Deposit(registry, cmd.unit, cmd.target);
                 }
+            }
+        } else if constexpr (std::is_same_v<T, Core::AirCommand>) {
+            if (!air_orders::execute(registry, grid, cmd)) {
+                Events::Emit(registry, {.kind = Events::Kind::AirOrderFailed, .subject = cmd.aircraft,
+                                        .player = cmd.player, .id = static_cast<int>(cmd.action)});
             }
         } else if constexpr (std::is_same_v<T, Core::UnloadCommand>) {
             if (Commands(registry, cmd.transport, cmd.player)) {

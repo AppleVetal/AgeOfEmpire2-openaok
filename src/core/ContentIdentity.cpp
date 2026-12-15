@@ -85,7 +85,8 @@ namespace Core::content
       "../mods/worldcraft/transport/animations.json", "../mods/worldcraft/transport/trojan-horse.drs",
       "../mods/worldcraft/gorynych/unit.json", "../mods/worldcraft/gorynych/graphics.json",
       "../mods/worldcraft/gorynych/animations.json", "../mods/worldcraft/gorynych/gorynych.drs",
-      "../mods/worldcraft/treeman/animations.json", "../mods/worldcraft/treeman/walking-tree.drs"
+      "../mods/worldcraft/treeman/animations.json", "../mods/worldcraft/treeman/walking-tree.drs",
+      "../mods/worldcraft/air-transport/air-transport.drs"
     };
     Identity candidate;
     if (!compute(assets, files, candidate, error)) return false;

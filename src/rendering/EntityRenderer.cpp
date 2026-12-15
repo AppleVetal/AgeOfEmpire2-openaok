@@ -28,6 +28,7 @@
 #include "ecs/Walls.h"
 #include "ecs/Players.h"
 #include "ecs/Flight.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/components/Projectile.h"
 #include "ecs/Vision.h"
 #include "core/ConfigManager.h"
@@ -252,6 +253,7 @@ std::vector<Marker>& Markers() {
 struct RenderEntry
 {
     bool m_airborne = false;
+    bool m_hasFlightShadow = false;
     float depth;
     entt::entity ent;
     void* tex_ptr;
@@ -289,6 +291,55 @@ struct RenderEntry
     Core::WorldJobKind earthworkKind{};
     float workProgress = 0.0f;
 };
+
+void drawFlightShadow(SDL_Renderer* renderer, const RenderEntry& entry)
+{
+  constexpr std::array<SDL_FPoint, 16> rim{{
+    {1.0f, 0.0f}, {0.924f, 0.383f}, {0.707f, 0.707f}, {0.383f, 0.924f},
+    {0.0f, 1.0f}, {-0.383f, 0.924f}, {-0.707f, 0.707f}, {-0.924f, 0.383f},
+    {-1.0f, 0.0f}, {-0.924f, -0.383f}, {-0.707f, -0.707f}, {-0.383f, -0.924f},
+    {0.0f, -1.0f}, {0.383f, -0.924f}, {0.707f, -0.707f}, {0.924f, -0.383f},
+  }};
+  constexpr int sides = static_cast<int>(rim.size());
+  constexpr auto triangles = []
+  {
+    std::array<int, sides * 9> indices{};
+    for (int i = 0; i < sides; ++i)
+    {
+      const int inner = 1 + i, next = 1 + (i + 1) % sides;
+      const int outer = inner + sides, nextOuter = next + sides;
+      const int offset = i * 9;
+      indices[offset] = 0;
+      indices[offset + 1] = inner;
+      indices[offset + 2] = next;
+      indices[offset + 3] = inner;
+      indices[offset + 4] = outer;
+      indices[offset + 5] = nextOuter;
+      indices[offset + 6] = inner;
+      indices[offset + 7] = nextOuter;
+      indices[offset + 8] = next;
+    }
+    return indices;
+  }();
+
+  // Наземный центр уже учитывает высоту рельефа. Подъём применяется только к спрайту.
+  const float halfWidth = std::clamp(entry.dest.w * 0.45f, 24.0f, 72.0f);
+  const float halfHeight = halfWidth * 0.43f;
+  constexpr float innerScale = 0.52f;
+  std::array<SDL_Vertex, 1 + 2 * sides> vertices{};
+  vertices[0] = {{entry.sel_sx, entry.sel_sy}, {0, 0, 0, 125}, {0.0f, 0.0f}};
+  for (int i = 0; i < sides; ++i)
+  {
+    const float x = rim[i].x * halfWidth;
+    const float y = rim[i].y * halfHeight;
+    vertices[1 + i] = {{entry.sel_sx + x * innerScale, entry.sel_sy + y * innerScale},
+      {0, 0, 0, 83}, {0.0f, 0.0f}};
+    vertices[1 + sides + i] = {{entry.sel_sx + x, entry.sel_sy + y}, {0, 0, 0, 0}, {0.0f, 0.0f}};
+  }
+  SDL_RenderGeometry(renderer, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+    triangles.data(), static_cast<int>(triangles.size()));
+}
+
 constexpr uint8_t kGhostClear = 1;
 constexpr uint8_t kGhostBlockedMain = 2;
 constexpr uint8_t kGhostBlocked = 3;
@@ -592,7 +643,7 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
                 m.ry = ui->outline_y;
                 m.round = ui->obstruction == 5;
                 m.bar_height = ui->hp_bar_height;
-                if (Core::gorynych::isUnit(id->unit_id))
+                if (Core::gorynych::isUnit(id->unit_id) || Core::air_transport::isUnit(id->unit_id))
                     if (const auto* sprite = registry.try_get<ECS::Components::Sprite>(entity))
                         m.bar_height += static_cast<float>(sprite->lift_px) / (Core::IsometricMath::TILE_HEIGHT / 2.0f);
                 m.bar = ui->selection_effect == 0 || ui->selection_effect == 1 ||
@@ -657,7 +708,8 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
         RenderEntry e{};
         e.depth = lx + ly;
         if (const auto* identity = registry.try_get<ECS::Components::Identity>(entity))
-            e.m_airborne = Core::gorynych::isUnit(identity->unit_id) && sprite.lift_px > 0;
+            e.m_airborne = (Core::gorynych::isUnit(identity->unit_id) ||
+                Core::air_transport::isUnit(identity->unit_id)) && sprite.lift_px > 0;
         if (const auto* shot = registry.try_get<ECS::Components::Projectile>(entity))
             e.m_airborne = shot->m_fromLift > 0 || shot->m_toLift > 0;
         e.ent = entity;
@@ -842,6 +894,7 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
                        static_cast<float>(sprite.lift_px);
             e.dest.w = static_cast<float>(gf.rect.w);
             e.dest.h = static_cast<float>(gf.rect.h);
+            e.m_hasFlightShadow = e.m_airborne && !e.fogged && ECS::flight::isFlying(registry, entity);
             
             e.outline_player = owner_player;
             const HAL::ArtPlace outline = graphics.Outline(static_cast<uint32_t>(sprite.slp_id));
@@ -934,6 +987,39 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
         // in its owner's colour.
         const int flag_ms = std::max(1, cfg.GetFrameMs(kWaypointGraphic, 100));
         const int flag_frames = std::max(1, cfg.GetGraphic(kWaypointGraphic).frame_count);
+        const auto air_areas = registry.view<const ECS::Components::AirMarker,
+            const ECS::Components::Transform, const ECS::Components::Owner>();
+        for (const auto entity : air_areas) {
+            if (!ECS::Vision::Shows(registry, Core::LocalPlayer(), entity)) continue;
+            const auto& at = air_areas.get<const ECS::Components::Transform>(entity).position;
+            const float wx = at.x.ToFloat(), wy = at.y.ToFloat();
+            const auto& marker = air_areas.get<const ECS::Components::AirMarker>(entity);
+            if (marker.m_kind == ECS::Components::AirMarkerKind::Beacon) {
+                const auto frame = (now / static_cast<uint32_t>(flag_ms)) % static_cast<uint32_t>(flag_frames);
+                add_marker(kWaypointGraphic, wx, wy, frame,
+                           air_areas.get<const ECS::Components::Owner>(entity).player_id);
+                continue;
+            }
+            const auto sx = (wx - wy) * (Core::IsometricMath::TILE_WIDTH / 2.0f) - cx;
+            const auto sy = (wx + wy) * (Core::IsometricMath::TILE_HEIGHT / 2.0f) - cy -
+                Ground::HeightPx(grid, wx, wy);
+            SDL_BlendMode oldBlend;
+            SDL_GetRenderDrawBlendMode(sdl_r, &oldBlend);
+            SDL_SetRenderDrawBlendMode(sdl_r, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(sdl_r, 151, 143, 132, 40);
+            constexpr float smoke[][4] = {{-54, -5, 48, 17}, {-21, -15, 49, 25},
+                                           {18, -17, 43, 21}, {51, -3, 33, 16}};
+            for (const auto& cloud : smoke) {
+                const auto ry = static_cast<int>(cloud[3]);
+                for (int dy = -ry; dy <= ry; ++dy) {
+                    const auto ratio = static_cast<float>(dy) / cloud[3];
+                    const auto span = cloud[2] * std::sqrt(std::max(0.0f, 1.0f - ratio * ratio));
+                    SDL_RenderDrawLineF(sdl_r, sx + cloud[0] - span, sy + cloud[1] + dy,
+                                       sx + cloud[0] + span, sy + cloud[1] + dy);
+                }
+            }
+            SDL_SetRenderDrawBlendMode(sdl_r, oldBlend);
+        }
         auto rallies = registry.view<ECS::Components::RallyPoint, ECS::Components::Selectable,
                                      ECS::Components::Owner>();
         for (auto b : rallies) {
@@ -1171,10 +1257,14 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
     
     // Shadows are a pass of their own, beneath every sprite, so one building
     // piece's shadow never lands on another piece drawn at the same depth.
-    // Only the dat's shadow graphics cast shadows; a graphic with none casts
-    // none.
+    SDL_BlendMode previousBlend = SDL_BLENDMODE_NONE;
+    SDL_GetRenderDrawBlendMode(sdl_r, &previousBlend);
+    SDL_SetRenderDrawBlendMode(sdl_r, SDL_BLENDMODE_BLEND);
     for (const auto& e : entries) {
-        if (!e.shadow_tex) continue;
+        if (!e.shadow_tex) {
+            if (e.m_hasFlightShadow) drawFlightShadow(sdl_r, e);
+            continue;
+        }
         SDL_Texture* shadow = static_cast<SDL_Texture*>(e.shadow_tex);
         SDL_SetTextureAlphaMod(shadow, 110);
         const SDL_Rect* src = e.shadow_src.w > 0 ? &e.shadow_src : nullptr;
@@ -1184,6 +1274,7 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
             SDL_RenderCopyF(sdl_r, shadow, src, &e.shadow_dest);
         }
     }
+    SDL_SetRenderDrawBlendMode(sdl_r, previousBlend);
 
     // Then what lies on the ground, before the fog goes over it all.
     for (const auto& e : entries) {

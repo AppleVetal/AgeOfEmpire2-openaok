@@ -7,6 +7,8 @@
 #include "core/Random.h"
 #include "ecs/Simulation.h"
 #include "ecs/components/Resource.h"
+#include "ecs/components/Aircraft.h"
+#include "ecs/components/Garrison.h"
 #include "ecs/Cheats.h"
 #include "ecs/Diplomacy.h"
 #include "ecs/Market.h"
@@ -45,6 +47,27 @@ uint64_t Of(const entt::registry& registry) {
             mix(static_cast<uint64_t>(h->current_hp));
         }
         if (const auto* o = registry.try_get<Components::Owner>(e)) mix(o->player_id);
+        if (const auto* air = registry.try_get<Components::Aircraft>(e)) {
+            mix(air->m_isAirborne); mix(air->m_windLeft.value);
+            mix(air->m_shield.value); mix(air->m_shieldWait); mix(air->m_hasShield); mix(air->m_beaconWait);
+            mix(static_cast<uint64_t>(air->m_service)); mix(entt::to_integral(air->m_target));
+            mix(air->m_destination.x.value); mix(air->m_destination.y.value); mix(air->m_serviceWait);
+            mix(air->m_loadResource); mix(air->m_cargoResource);
+            if (const auto* landing = registry.try_get<Components::Landing>(e)) {
+                mix(landing->at.x.value); mix(landing->at.y.value);
+                mix(landing->routed); mix(landing->attempts); mix(landing->m_isPickup); mix(landing->m_hasSmoked);
+            }
+        }
+    }
+    all.clear();
+    const auto markers = registry.view<const Components::AirMarker, const Components::Transform, const Components::Owner>();
+    for (const auto e : markers) all.push_back(e);
+    std::sort(all.begin(), all.end());
+    for (const auto e : all) {
+        const auto& marker = markers.get<const Components::AirMarker>(e);
+        const auto& at = markers.get<const Components::Transform>(e).position;
+        mix(entt::to_integral(e)); mix(static_cast<uint64_t>(marker.m_kind)); mix(marker.m_remainingMs);
+        mix(at.x.value); mix(at.y.value); mix(markers.get<const Components::Owner>(e).player_id);
     }
     for (int p = 0; p < Core::kMaxPlayers; ++p) {
         const auto player = static_cast<Core::PlayerId>(p);

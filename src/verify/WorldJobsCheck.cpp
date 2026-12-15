@@ -1,12 +1,14 @@
 ﻿#include "verify/Harness.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
 #include "core/CommandQueue.h"
+#include "core/AirTransport.h"
 #include "core/Worldcraft.h"
 #include "core/Gorynych.h"
 #include "core/Treeman.h"
@@ -14,6 +16,7 @@
 #include "ecs/Animals.h"
 #include "ecs/Buildings.h"
 #include "ecs/Digest.h"
+#include "ecs/Flight.h"
 #include "ecs/Fog.h"
 #include "ecs/components/Doppelganger.h"
 #include "ecs/Orders.h"
@@ -235,7 +238,7 @@ namespace Verify
     {
       return left.m_gorynychCount == right.m_gorynychCount && left.m_treemanCount == right.m_treemanCount &&
         left.m_trojanHorseCount == right.m_trojanHorseCount && left.m_enableTerrain == right.m_enableTerrain &&
-        left.m_enableWater == right.m_enableWater;
+        left.m_enableWater == right.m_enableWater && left.m_aircraftCounts == right.m_aircraftCounts;
     }
 
     const char* worldOptions()
@@ -245,6 +248,9 @@ namespace Verify
         auto game = setup();
         game.m_worldOptions = {mask == 0 ? 0 : 2, mask == 0 ? 0 : 3, mask == 0 ? 0 : 4,
           (mask & 1) != 0, (mask & 2) != 0};
+        if (mask != 0)
+          for (int index = 0; index < Core::air_transport::unitCount; ++index)
+            game.m_worldOptions.m_aircraftCounts[index] = mask == 1 ? index + 1 : (index + mask) % 3;
         Net::Wire::Writer packet;
         Net::Wire::Write(packet, game);
         Core::GameSetup decoded;
@@ -260,10 +266,24 @@ namespace Verify
         sim.Init(game);
         auto& registry = sim.GetRegistry();
         int counts[3] = {};
+        std::array<int, Core::air_transport::unitCount> aircraftCounts{};
+        entt::entity aircraft = entt::null;
         entt::entity horse = entt::null;
         for (const auto entity : registry.view<const c::Identity, const c::Owner>())
         {
           const auto id = registry.get<c::Identity>(entity).unit_id;
+          if (Core::air_transport::isUnit(id))
+          {
+            ++aircraftCounts[id - Core::air_transport::firstUnit];
+            aircraft = entity;
+            const auto& at = registry.get<c::Transform>(entity).position;
+            const int tx = Physics::TileOf(at.x), ty = Physics::TileOf(at.y);
+            if (registry.get<c::Owner>(entity).player_id != Core::PLAYER_GAIA ||
+                !ECS::Animals::Herdable(registry, entity) || ECS::flight::isFlying(registry, entity) ||
+                !sim.GetGrid().IsWalkable(tx, ty) || sim.GetGrid().IsBlocked(tx, ty))
+              return "starting aircraft is not a neutral craft on open land";
+            continue;
+          }
           const int index = id == Core::gorynych::wildUnitId ? 0 : id == Core::treeman::wildUnitId ? 1 :
             id == Core::trojan_horse::unitId ? 2 : -1;
           if (index < 0) continue;
@@ -273,7 +293,8 @@ namespace Verify
           if (index == 2) horse = entity;
         }
         if (counts[0] != game.m_worldOptions.m_gorynychCount || counts[1] != game.m_worldOptions.m_treemanCount ||
-            counts[2] != game.m_worldOptions.m_trojanHorseCount) return "world unit counts differ from the map-wide settings";
+            counts[2] != game.m_worldOptions.m_trojanHorseCount || aircraftCounts != game.m_worldOptions.m_aircraftCounts)
+          return "world unit counts differ from the map-wide settings";
 
         std::vector<uint8_t> saved;
         ECS::Simulation restored;
@@ -281,6 +302,18 @@ namespace Verify
             !sameOptions(game.m_worldOptions, decoded.m_worldOptions) || !Save::Read(restored, saved) ||
             !sameOptions(game.m_worldOptions, restored.Setup().m_worldOptions) || ECS::Digest::Of(sim) != ECS::Digest::Of(restored))
           return "world options or neutral units changed after saving";
+
+        if (aircraft != entt::null)
+        {
+          auto& restoredRegistry = restored.GetRegistry();
+          auto& claimant = restoredRegistry.get<c::Transform>(workers(restored, 1).front());
+          const auto at = restoredRegistry.get<c::Transform>(aircraft).position;
+          claimant.position = claimant.previous_position = {at.x + Fixed32(1), at.y};
+          for (int tick = 0; tick < 16; ++tick) restored.Update(16);
+          if (restoredRegistry.get<c::Owner>(aircraft).player_id != 1 ||
+              restoredRegistry.any_of<c::Grazer>(aircraft) || ECS::Animals::Herdable(restoredRegistry, aircraft))
+            return "a neutral aircraft cannot be claimed permanently after loading";
+        }
 
         const auto crew = workers(sim, 1);
         for (const auto entity : registry.view<c::Selectable>()) registry.get<c::Selectable>(entity).is_selected = entity == crew.front();
@@ -326,7 +359,7 @@ namespace Verify
           {
             const auto id = registry.get<c::Identity>(entity).unit_id;
             if (entity != horse && (id == Core::treeman::wildUnitId || id == Core::gorynych::wildUnitId ||
-                id == Core::trojan_horse::unitId)) otherWild.push_back(entity);
+                id == Core::trojan_horse::unitId || Core::air_transport::isUnit(id))) otherWild.push_back(entity);
           }
           for (const auto entity : otherWild) registry.destroy(entity);
           auto& claimant = registry.get<c::Transform>(crew.front());
@@ -344,7 +377,7 @@ namespace Verify
       for (const int count : {-1, Core::maxWorldUnitCount + 1})
       {
         auto game = setup();
-        game.m_worldOptions.m_trojanHorseCount = count;
+        game.m_worldOptions.m_aircraftCounts.back() = count;
         Net::Wire::Writer packet;
         Net::Wire::Write(packet, game);
         Net::Wire::Reader input(packet.bytes);
@@ -352,6 +385,7 @@ namespace Verify
       }
       auto game = setup();
       game.m_worldOptions = {Core::maxWorldUnitCount, Core::maxWorldUnitCount, Core::maxWorldUnitCount, true, true};
+      game.m_worldOptions.m_aircraftCounts.fill(Core::maxWorldUnitCount);
       Net::Wire::Writer packet;
       Net::Wire::Write(packet, game);
       Core::GameSetup decoded;
@@ -369,6 +403,7 @@ namespace Verify
       ECS::Simulation sim, restored;
       auto game = setup();
       game.m_worldOptions = {2, 3, 4, false, true};
+      game.m_worldOptions.m_aircraftCounts = {1, 0, 2, 0, 1, 0};
       sim.Init(game);
       int x = 0, y = 0;
       if (!patch(sim, 1, 3, 3, x, y)) return "no open patch for the recorded game";

@@ -1,5 +1,6 @@
 ﻿#include "ecs/Garrisons.h"
 #include "ecs/TransportCombat.h"
+#include "ecs/AirOrders.h"
 
 #include <algorithm>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "ecs/VillagerJobs.h"
 #include "ecs/components/Building.h"
 #include "ecs/components/Combat.h"
+#include "ecs/components/Duty.h"
 #include "ecs/components/Garrison.h"
 #include "ecs/components/Health.h"
 #include "ecs/components/Identity.h"
@@ -26,6 +28,7 @@
 #include "ecs/components/Path.h"
 #include "ecs/components/Selectable.h"
 #include "ecs/components/Transform.h"
+#include "ecs/components/Waypoints.h"
 #include "ecs/components/Worker.h"
 #include "pathfinding/ApproachPlanner.h"
 #include "pathfinding/Pathfinder.h"
@@ -39,6 +42,7 @@ namespace R = Core::Rules;
 // The dat's building class: what a unit's Garrison task names to mean "into a
 // building".
 constexpr int kBuildingClass = 3;
+constexpr int kTransportShipClass = 20;
 
 // The kinds a building's garrison type admits, as bits. The dat states the
 // mask; KindOf says which unit classes make up each kind.
@@ -196,6 +200,39 @@ bool Moving(const entt::registry& registry, entt::entity unit) {
     return route != nullptr && route->current_waypoint_index < route->waypoints.size();
 }
 
+void Drop(entt::registry& registry, entt::entity unit);
+
+bool canLandAircraft(const entt::registry& registry, const Physics::Grid& grid,
+                     entt::entity aircraft, Components::Vector2D at)
+{
+  const auto id = registry.get<Components::Identity>(aircraft).unit_id;
+  const auto radius = id == Core::air_transport::unitOf(Core::air_transport::Kind::Platform)
+    ? Core::Fixed32(1) / Core::Fixed32(4) : Navigation::RadiusOf(registry, aircraft);
+  for (int y = Physics::TileOf(at.y - radius); y <= Physics::TileOf(at.y + radius); ++y)
+    for (int x = Physics::TileOf(at.x - radius); x <= Physics::TileOf(at.x + radius); ++x)
+      if (!grid.IsWalkable(x, y) || grid.IsBlocked(x, y)) return false;
+  const auto bodies = registry.view<const Components::Transform, const Components::Health>();
+  for (const auto body : bodies)
+  {
+    if (body == aircraft || !Combat::Alive(registry, body) || flight::isFlying(registry, body)) continue;
+    const auto other = bodies.get<const Components::Transform>(body).position;
+    const auto room = radius + Navigation::RadiusOf(registry, body);
+    if (Core::FixedMath::Abs(at.x - other.x) < room && Core::FixedMath::Abs(at.y - other.y) < room)
+      return false;
+  }
+  return true;
+}
+
+void callAircraft(entt::registry& registry, const Physics::Grid& grid,
+                  entt::entity aircraft, entt::entity unit)
+{
+  if (Moving(registry, aircraft) || registry.all_of<Components::Landing>(aircraft)) return;
+  const auto at = registry.get<Components::Transform>(unit).position;
+  constexpr int pickupReach = 3;
+  if (const auto destination = AirLandingSite(registry, grid, aircraft, at, pickupReach, unit))
+    LandAircraft(registry, grid, aircraft, *destination, true);
+}
+
 // Brings an idle transport in to the shore beside a unit waiting to board it.
 void CallShip(entt::registry& registry, const Physics::Grid& grid, entt::entity ship,
               entt::entity unit) {
@@ -223,13 +260,15 @@ int Disembark(entt::registry& registry, const Physics::Grid& grid, entt::entity 
     std::vector<Components::Vector2D> placed;
     std::vector<Core::Fixed32> radii;
     std::vector<Core::Fixed32> rooms;
-    const bool isLand = isLandTransport(registry, ship);
+    const bool isAir = registry.all_of<Components::Aircraft>(ship);
+    const bool isLand = isLandTransport(registry, ship) || isAir;
     if (isLand)
     {
       const auto centre = registry.get<Components::Transform>(ship).position;
       for (auto entity : registry.view<const Components::Transform, const Components::Health>())
       {
-        if (entity == ship || !Combat::Alive(registry, entity)) continue;
+        if (entity == ship || !Combat::Alive(registry, entity) ||
+            (isAir && flight::isFlying(registry, entity))) continue;
         const auto at = registry.get<Components::Transform>(entity).position;
         if (Core::FixedMath::Distance(at.x - centre.x, at.y - centre.y) > Core::Fixed32(6)) continue;
         placed.push_back(at);
@@ -260,6 +299,9 @@ int Disembark(entt::registry& registry, const Physics::Grid& grid, entt::entity 
             if (isLand) ask.m_directPathRadius = Navigation::RadiusOf(registry, unit);
             const auto spot = Pathfinding::FindStandingSpot(grid, ask);
             if (!spot.found) continue;
+            if (isAir && Pathfinding::RegionAt(grid, Physics::TileOf(spot.spot.x),
+                Physics::TileOf(spot.spot.y), ask.layer) != Pathfinding::RegionAt(grid,
+                Physics::TileOf(ask.from.x), Physics::TileOf(ask.from.y), ask.layer)) continue;
             registry.remove<Components::Garrisoned>(unit);
             registry.emplace<Components::Transform>(unit, Components::Transform{spot.spot, spot.spot});
             placed.push_back(spot.spot);
@@ -373,7 +415,7 @@ int Capacity(const entt::registry& registry, entt::entity building) {
 
 bool Accepts(const entt::registry& registry, entt::entity building, entt::entity unit) {
     if (!registry.valid(building) || !registry.valid(unit) || building == unit) return false;
-    if (flight::isFlying(registry, unit)) return false;
+    if (flight::canFly(registry, unit)) return false;
     const bool ship = isMobileHolder(registry, building);
     const auto* state = registry.try_get<Components::Building>(building);
     if (!ship && (state == nullptr || state->state != Components::BuildingState::Complete)) {
@@ -394,7 +436,8 @@ bool Accepts(const entt::registry& registry, entt::entity building, entt::entity
     else if (ship) {
         // A transport takes whoever's tasks name its class -- every land unit,
         // in this dat; no garrison type applies to it.
-        if (!CanGarrisonIn(*guest, shelter->cls)) return false;
+        const int cls = registry.all_of<Components::Aircraft>(building) ? kTransportShipClass : shelter->cls;
+        if (!CanGarrisonIn(*guest, cls)) return false;
     } else {
         if (!CanGarrisonIn(*guest, kBuildingClass)) return false;
         if ((shelter->garrison_type & KindOf(guest->cls)) == 0) return false;
@@ -403,7 +446,7 @@ bool Accepts(const entt::registry& registry, entt::entity building, entt::entity
     const auto* boarding = registry.try_get<Components::Boarding>(unit);
     const int coming = Incoming(registry, building) -
                        (boarding != nullptr && boarding->building == building ? 1 : 0);
-    return Count(registry, building) + coming < shelter->garrison;
+    return Count(registry, building) + coming + air_orders::cargoSpace(registry, building) < shelter->garrison;
 }
 
 void PutInside(entt::registry& registry, entt::entity unit, entt::entity holder) {
@@ -497,16 +540,68 @@ bool IsTransport(const entt::registry& registry, entt::entity holder) {
     if (!registry.valid(holder) || !isMobileHolder(registry, holder)) return false;
     const R::UnitRules* rules = RulesOf(registry, holder);
     return rules != nullptr && rules->garrison > 0 &&
-      (rules->cls == 20 || isLandTransport(registry, holder)) &&
+      (rules->cls == kTransportShipClass || isLandTransport(registry, holder) ||
+       registry.all_of<Components::Aircraft>(holder)) &&
       registry.all_of<Components::Transform, Components::Health>(holder) && Combat::Alive(registry, holder);
 }
 
 void Unload(entt::registry& registry, const Physics::Grid& grid, entt::entity transport,
             Components::Vector2D at) {
-    (void)grid;
-    if (!IsTransport(registry, transport) || Count(registry, transport) == 0) return;
+    if (!IsTransport(registry, transport)) return;
+    if (registry.all_of<Components::Aircraft>(transport)) {
+        if (LandAircraft(registry, grid, transport, at, false)) air_orders::cancel(registry, transport);
+        return;
+    } else if (Count(registry, transport) == 0) {
+        return;
+    }
     registry.emplace_or_replace<Components::Landing>(transport, Components::Landing{at});
     Drop(registry, transport);
+}
+
+std::optional<Components::Vector2D> AirLandingSite(const entt::registry& registry,
+    const Physics::Grid& grid, entt::entity aircraft, Components::Vector2D near, int reach,
+    entt::entity passenger)
+{
+  if (!registry.valid(aircraft) || !registry.all_of<Components::Aircraft, Components::Identity>(aircraft) ||
+      (passenger != entt::null && !registry.valid(passenger))) return std::nullopt;
+  const auto layer = passenger == entt::null ? Physics::kLand : Navigation::LayerOf(registry, grid, passenger);
+  const int region = passenger == entt::null ? -1 : Navigation::RegionOf(registry, grid, passenger);
+  if (passenger != entt::null && region < 0) return std::nullopt;
+
+  const int cx = Physics::TileOf(near.x), cy = Physics::TileOf(near.y);
+  std::optional<Components::Vector2D> best;
+  Core::Fixed32 bestDistance{};
+  for (int ring = 0; ring <= reach; ++ring)
+  {
+    if (best && Core::Fixed32(ring) > bestDistance + Core::Fixed32(1)) break;
+    for (int y = cy - ring; y <= cy + ring; ++y)
+    {
+      for (int x = cx - ring; x <= cx + ring; ++x)
+      {
+        if (x != cx - ring && x != cx + ring && y != cy - ring && y != cy + ring) continue;
+        const Components::Vector2D at{Core::Fixed32(x), Core::Fixed32(y)};
+        const auto distance = Core::FixedMath::Distance(at.x - near.x, at.y - near.y);
+        if ((best && distance >= bestDistance) ||
+            (region >= 0 && Pathfinding::RegionAt(grid, x, y, layer) != region) ||
+            !canLandAircraft(registry, grid, aircraft, at)) continue;
+        best = at;
+        bestDistance = distance;
+      }
+    }
+  }
+  return best;
+}
+
+bool LandAircraft(entt::registry& registry, const Physics::Grid& grid, entt::entity aircraft,
+                 Components::Vector2D at, bool keepPassengers)
+{
+  if (!registry.valid(aircraft) || !registry.all_of<Components::Aircraft>(aircraft) ||
+      !Combat::Alive(registry, aircraft) || !canLandAircraft(registry, grid, aircraft, at)) return false;
+  registry.remove<Components::Waypoints>(aircraft);
+  registry.remove<Components::Duty>(aircraft);
+  Drop(registry, aircraft);
+  registry.emplace_or_replace<Components::Landing>(aircraft, Components::Landing{at, false, 0, keepPassengers});
+  return true;
 }
 
 bool HasBell(const entt::registry& registry, entt::entity building) {
@@ -701,7 +796,11 @@ void Update(entt::registry& registry, const Physics::Grid& grid, int32_t dt_ms) 
             continue;
         }
         const auto& at = walkers.get<Components::Transform>(unit).position;
-        if (Navigation::GapAt(registry, unit, at, building) <= EnterRange(registry, unit)) {
+        const bool isAircraft = registry.all_of<Components::Aircraft>(building);
+        const bool isUnavailable = isAircraft &&
+            (flight::isFlying(registry, building) || Moving(registry, building) ||
+             registry.all_of<Components::Landing>(building));
+        if (!isUnavailable && Navigation::GapAt(registry, unit, at, building) <= EnterRange(registry, unit)) {
             arriving.emplace_back(unit, building);
             continue;
         }
@@ -715,6 +814,9 @@ void Update(entt::registry& registry, const Physics::Grid& grid, int32_t dt_ms) 
             boarding.wait_ms = kShipRetryMs;
             if (++boarding.attempts > kMaxShipAttempts) {
                 giving_up.push_back(unit);
+            } else if (isAircraft) {
+                if (isUnavailable || !RouteTo(registry, grid, unit, building))
+                    callAircraft(registry, grid, building, unit);
             } else if (!RouteTo(registry, grid, unit, building) && !isLandTransport(registry, building)) {
                 CallShip(registry, grid, building, unit);
             }
@@ -738,6 +840,46 @@ void Update(entt::registry& registry, const Physics::Grid& grid, int32_t dt_ms) 
     auto landings = registry.view<Components::Landing, Components::Transform>();
     for (auto ship : landings) {
         auto& landing = landings.get<Components::Landing>(ship);
+        if (registry.all_of<Components::Aircraft>(ship))
+        {
+          const auto at = landings.get<Components::Transform>(ship).position;
+          if (!Combat::Alive(registry, ship))
+          {
+            landed.push_back(ship);
+            continue;
+          }
+          if (!landing.routed)
+          {
+            if (!canLandAircraft(registry, grid, ship, landing.at))
+            {
+              landed.push_back(ship);
+              continue;
+            }
+            landing.routed = true;
+            if (at.x != landing.at.x || at.y != landing.at.y)
+            {
+              registry.emplace_or_replace<Components::Path>(ship, Navigation::Route(registry, grid, ship, at, landing.at));
+              continue;
+            }
+          }
+          if (Moving(registry, ship)) continue;
+          if (at.x != landing.at.x || at.y != landing.at.y || !canLandAircraft(registry, grid, ship, at))
+          {
+            landed.push_back(ship);
+            continue;
+          }
+          flight::setAirborne(registry, ship, false);
+          const int passengers = Count(registry, ship);
+          const int remaining = landing.m_isPickup ? passengers : Disembark(registry, grid, ship);
+          if (passengers > remaining && !landing.m_hasSmoked)
+          {
+            air_orders::smoke(registry, ship);
+            landing.m_hasSmoked = true;
+          }
+          if (landing.m_isPickup || remaining == 0 || ++landing.attempts > kMaxAttempts)
+            landed.push_back(ship);
+          continue;
+        }
         if (Count(registry, ship) == 0) {
             landed.push_back(ship);
             continue;

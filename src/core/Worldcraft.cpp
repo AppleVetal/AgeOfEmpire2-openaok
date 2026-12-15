@@ -103,9 +103,18 @@ namespace Core::worldcraft
           "treeman_name", "treeman_wild_name", "treeman_claimed_notice", "treeman_wild_help",
           "treeman_grow", "treeman_help", "treeman_population_wait",
           "transport_name", "transport_build", "transport_unload_help", "transport_help", "transport_population_wait",
+          "air_balloon", "air_twin_balloon", "air_dirigible", "air_carpet", "air_longboat", "air_platform",
+          "air_help", "air_unload_help",
+          "air_menu", "air_scout_upgrade", "air_scout_upgrade_help", "air_gondola_upgrade", "air_gondola_upgrade_help",
+          "air_armour_upgrade", "air_armour_upgrade_help", "air_wind_upgrade", "air_wind_upgrade_help",
+          "air_volley_upgrade", "air_volley_upgrade_help", "air_shield_upgrade", "air_shield_upgrade_help",
+          "air_rescue", "air_beacon", "air_cargo_menu", "air_load_food", "air_load_wood",
+          "air_load_stone", "air_load_gold", "air_deliver", "air_emergency", "air_precision", "air_smoke", "air_order_failed",
+          "air_claimed_notice",
           "gorynych_name", "gorynych_wild_name", "gorynych_grow", "gorynych_claimed_notice",
           "gorynych_wild_help", "gorynych_help", "gorynych_population_wait",
           "setup_gorynyches", "setup_treemen", "setup_horses", "setup_terrain", "setup_water",
+          "setup_world_options", "setup_world_units", "setup_world_terrain_water",
           "yes", "no", "transport_claimed_notice"})
       {
         const auto value = words.at(key).get<std::string>();

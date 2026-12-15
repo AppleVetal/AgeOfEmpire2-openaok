@@ -1,7 +1,9 @@
 ﻿#pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 
+#include "core/AirTransport.h"
 #include "core/Rules.h"
 #include "core/Types.h"
 
@@ -79,7 +81,7 @@ constexpr int kPopulationChoices = static_cast<int>(sizeof(kPopulationLimits) / 
 
 constexpr int maxWorldUnitCount = 100;
 
-// Задаёт количество нейтральных существ на всей карте и доступные изменения мира.
+// Задаёт количество нейтральных существ и транспорта и разрешённые изменения мира.
 struct WorldOptions
 {
   int m_gorynychCount = 10;
@@ -87,6 +89,16 @@ struct WorldOptions
   int m_trojanHorseCount = 0;
   bool m_enableTerrain = true;
   bool m_enableWater = true;
+  std::array<int, air_transport::unitCount> m_aircraftCounts{};
+
+  [[nodiscard]] bool hasValidCounts() const noexcept
+  {
+    for (const int count : {m_gorynychCount, m_treemanCount, m_trojanHorseCount})
+      if (count < 0 || count > maxWorldUnitCount) return false;
+    for (const int count : m_aircraftCounts)
+      if (count < 0 || count > maxWorldUnitCount) return false;
+    return true;
+  }
 };
 
 // Хранит согласованные параметры партии, игроков и новых возможностей.

@@ -15,6 +15,8 @@
 #include "ecs/components/Owner.h"
 #include "ecs/components/PartOf.h"
 #include "ecs/components/Sight.h"
+#include "ecs/AirOrders.h"
+#include "ecs/Flight.h"
 #include "ecs/components/Transform.h"
 #include "ecs/components/WorldJob.h"
 #include "physics/Grid.h"
@@ -222,7 +224,9 @@ void Update(entt::registry& registry) {
         const auto& at = seers.get<const Components::Transform>(e).position;
         const auto& sight = seers.get<const Components::Sight>(e);
         const bool identified = identities.contains(e);
-        const Map::Seer seer{entt::to_integral(e), Physics::TileOf(at.x), Physics::TileOf(at.y), sight.radius,
+        const int radius = sight.radius + (registry.all_of<Components::Aircraft>(e) && flight::isFlying(registry, e) &&
+            air_orders::hasUpgrade(registry, e, Core::air_transport::Kind::Balloon) ? 2 : 0);
+        const Map::Seer seer{entt::to_integral(e), Physics::TileOf(at.x), Physics::TileOf(at.y), radius,
                              Bit(player), identified ? identities.get(e).unit_id : -1,
                              sight.footprint && identified && buildings.contains(e)};
         const size_t index = static_cast<size_t>(entt::to_entity(e));

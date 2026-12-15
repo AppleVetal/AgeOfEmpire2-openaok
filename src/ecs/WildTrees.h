@@ -9,8 +9,8 @@ namespace ECS
 
 namespace ECS::wild_trees
 {
-  // Places neutral walking trees, Gorynyches and Trojan horses after starting units.
+  // Размещает нейтральных существ и транспорт после стартовых юнитов игроков.
   void populate(Simulation& simulation);
-  // A claimed creature becomes a normal soldier, with no further herding.
+  // Передаёт присвоенных существ и транспорт под обычное управление игрока.
   void adopt(entt::registry& registry);
 }

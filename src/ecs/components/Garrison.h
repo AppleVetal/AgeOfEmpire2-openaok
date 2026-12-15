@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <vector>
 
 #include <entt/entt.hpp>
@@ -30,12 +30,13 @@ struct Boarding {
     entt::entity resume_building = entt::null;
 };
 
-// A transport ship ordered to put its load ashore: it sails to the shore
-// nearest `at` and, there, everyone aboard steps onto the land.
+// Хранит приказ на высадку либо на посадку воздушного транспорта за пассажирами.
 struct Landing {
     Vector2D at{};
     bool routed = false;
     int attempts = 0;
+    bool m_isPickup = false;
+    bool m_hasSmoked = false;
 };
 
 // A unit inside a building. While it is, it has no Transform -- being in the

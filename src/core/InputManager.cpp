@@ -38,6 +38,7 @@
 #include "core/TrojanHorse.h"
 #include "ecs/TransportCombat.h"
 #include "ecs/Garrisons.h"
+#include "ecs/components/Aircraft.h"
 #include "ecs/Relics.h"
 #include "ecs/Trade.h"
 #include "ecs/Vision.h"
@@ -103,7 +104,7 @@ constexpr int kTooClose = 3067;
 bool isArmed(const entt::registry& registry, entt::entity entity)
 {
   return registry.all_of<ECS::Components::Combat>(entity) &&
-    (!ECS::transport_combat::isHorse(registry, entity) ||
+    (!ECS::transport_combat::hasPassengerWeapons(registry, entity) ||
       ECS::transport_combat::fightingRules(registry, entity) != nullptr);
 }
 
@@ -189,6 +190,16 @@ void InputManager::GivePendingOrder(ECS::Simulation& sim, float x, float y) {
         }
         return found;
     };
+
+    if (order == PendingOrder::Air) {
+        const bool onGround = m_pendingAirAction == AirAction::Beacon || m_pendingAirAction == AirAction::Precision;
+        const auto target = onGround ? entt::null : thing_at();
+        if (target != entt::null || onGround) {
+            CommandQueue::Get().PushCommand(AirCommand{m_pendingAircraft, m_pendingAirAction,
+                target, Fixed32(x), Fixed32(y), m_pendingAirResource, Core::LocalPlayer()});
+        }
+        return;
+    }
 
     // A building's gather point: where the click is, and what it is on.
     if (order == PendingOrder::GatherPoint) {
@@ -773,6 +784,10 @@ void InputManager::UpdateIntent(ECS::Simulation& sim, Rendering::Renderer& rende
         intent = Intent::Unload;
         Rendering::UIRenderer::SetWorldHint(3053);
         return;
+    case PendingOrder::Air:
+        intent = m_pendingAirAction == AirAction::Beacon ? Intent::Signal :
+            m_pendingAirAction == AirAction::Precision ? Intent::Unload : Intent::Garrison;
+        return;
     case PendingOrder::GatherPoint:
         intent = Intent::GatherPoint;
         Rendering::UIRenderer::SetWorldHint(3084);
@@ -1332,6 +1347,26 @@ void InputManager::RunCommand(ECS::Simulation& sim, const Rendering::UIRenderer:
     case Rendering::UIRenderer::Action::Unload:
         pending_order = PendingOrder::Unload;
         break;
+    case Rendering::UIRenderer::Action::AirOrder: {
+        const auto air = registry.view<const ECS::Components::Aircraft,
+            const ECS::Components::Selectable, const ECS::Components::Owner>();
+        for (const auto e : air) {
+            if (!air.get<const ECS::Components::Selectable>(e).is_selected ||
+                air.get<const ECS::Components::Owner>(e).player_id != Core::LocalPlayer()) continue;
+            m_pendingAircraft = e;
+            m_pendingAirAction = static_cast<AirAction>(cmd.choice);
+            m_pendingAirResource = cmd.m_airResource;
+            if (m_pendingAirAction == AirAction::Emergency) {
+                pending_order = PendingOrder::None;
+                CommandQueue::Get().PushCommand(AirCommand{e, m_pendingAirAction, entt::null,
+                    {}, {}, -1, Core::LocalPlayer()});
+            } else {
+                pending_order = PendingOrder::Air;
+            }
+            break;
+        }
+        break;
+    }
     case Rendering::UIRenderer::Action::GatherPoint:
         pending_order = PendingOrder::GatherPoint;
         break;

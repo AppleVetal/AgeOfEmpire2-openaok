@@ -15,6 +15,7 @@
 #include "core/Gorynych.h"
 #include "core/TrojanHorse.h"
 #include "core/Worldcraft.h"
+#include "core/AirTransport.h"
 #include "ecs/BuildingGeometry.h"
 #include "ecs/Events.h"
 #include "ecs/Flares.h"
@@ -174,6 +175,9 @@ void Take(const entt::registry& registry, const ECS::Events::Event& event, Core:
             if (UIRenderer::HelpShown()) Messages::Post(Core::gorynych::isUnit(identity->unit_id) ? Core::gorynych::settings().m_claimedNotice : Core::treeman::settings().m_claimedNotice);
         } else if (identity != nullptr && identity->unit_id == Core::trojan_horse::unitId) {
             if (UIRenderer::HelpShown()) Messages::Post(Core::worldcraft::text("transport_claimed_notice"));
+        } else if (identity != nullptr && Core::air_transport::isUnit(identity->unit_id)) {
+            if (UIRenderer::HelpShown()) Messages::Post(Core::worldcraft::text("air_claimed_notice") + " " +
+                Core::Rules::UnitLabel(identity->unit_id));
         } else {
             Caption(kSheepFound);
         }
@@ -195,6 +199,11 @@ void Take(const entt::registry& registry, const ECS::Events::Event& event, Core:
         if (event.player != viewer || out) return;
         Caption(kRelicPickedUp);
         Raise(event.subject, event.at);
+        return;
+    case ECS::Events::Kind::AirOrderFailed:
+        if (event.player == viewer && !out)
+            Messages::Post(Core::worldcraft::text("air_order_failed") + " " +
+                           Core::worldcraft::text(Core::air_transport::actionText(static_cast<Core::AirAction>(event.id))));
         return;
     case ECS::Events::Kind::Converted:
         if (event.player == viewer) {

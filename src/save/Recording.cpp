@@ -12,7 +12,7 @@ namespace Save {
 
 namespace {
 
-constexpr char kMagic[8] = {'A', 'O', 'K', 'C', 'R', 'E', 'C', '8'};
+constexpr char kMagic[8] = {'A', 'O', 'K', 'C', 'R', 'E', 'C', 'A'};
 
 } // namespace
 

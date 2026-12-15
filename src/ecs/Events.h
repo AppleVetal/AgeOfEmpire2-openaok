@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <cstdint>
 #include <vector>
 
@@ -74,6 +74,7 @@ enum class Kind : uint8_t {
     // `player` did Treason: the Kings of the players it is not allied with
     // are shown to its side.
     Treason,
+    AirOrderFailed,
 };
 
 struct Event {

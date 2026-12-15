@@ -18,8 +18,10 @@
 #include <SDL2/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <ctime>
+#include <iterator>
 
 namespace Screens::Setup {
 
@@ -69,7 +71,10 @@ struct Setup {
     DropDown time, score;
     CheckBox team_together, lock_teams, all_techs, record;
     DropDown m_gorynychCount, m_treemanCount, m_trojanHorseCount;
+    std::array<DropDown, Core::air_transport::unitCount> m_aircraftCounts;
     CheckBox m_enableTerrain, m_enableWater;
+    bool m_isWorldOptionsOpen = false;
+    Button m_worldOptions, m_backFromWorldOptions;
     Button start, cancel, reset, tech_tree;
 
     // The lobby of a network game.
@@ -231,36 +236,88 @@ void ResetSettings(Setup& s) {
     s.record = CheckBox{SDL_Rect{740, 356, 24, 26}, false};
     s.cheats = CheckBox{SDL_Rect{613, 384, 24, 26}, false};
     const Core::WorldOptions defaults;
-    auto countSetting = [&](DropDown& dropdown, int y, int count)
+    auto countSetting = [](int row, int count)
     {
-      dropdown = DropDown{SDL_Rect{700, y, 81, kSettingH}, Numbers(0, Core::maxWorldUnitCount), count};
+      DropDown dropdown{SDL_Rect{535, 120 + row * 29, 88, kSettingH}, Numbers(0, Core::maxWorldUnitCount), count};
       dropdown.font = Text::kGeorgia9B;
+      return dropdown;
     };
-    countSetting(s.m_gorynychCount, 413, defaults.m_gorynychCount);
-    countSetting(s.m_treemanCount, 439, defaults.m_treemanCount);
-    countSetting(s.m_trojanHorseCount, 465, defaults.m_trojanHorseCount);
-    s.m_enableTerrain = CheckBox{SDL_Rect{740, 493, 24, 26}, defaults.m_enableTerrain};
-    s.m_enableWater = CheckBox{SDL_Rect{740, 521, 24, 26}, defaults.m_enableWater};
+    s.m_gorynychCount = countSetting(0, defaults.m_gorynychCount);
+    s.m_treemanCount = countSetting(1, defaults.m_treemanCount);
+    s.m_trojanHorseCount = countSetting(2, defaults.m_trojanHorseCount);
+    for (int index = 0; index < Core::air_transport::unitCount; ++index)
+      s.m_aircraftCounts[index] = countSetting(3 + index, defaults.m_aircraftCounts[index]);
+    s.m_enableTerrain = CheckBox{SDL_Rect{182, 437, 24, 26}, defaults.m_enableTerrain};
+    s.m_enableWater = CheckBox{SDL_Rect{413, 437, 24, 26}, defaults.m_enableWater};
+    s.m_worldOptions = Button{SDL_Rect{525, 400, 248, 35},
+      Core::worldcraft::text("setup_world_options"), Text::GameFont(11)};
+    s.m_backFromWorldOptions = Button{SDL_Rect{315, 506, 170, 36}, Get(kOk), Text::kBlackletter14};
+    s.m_isWorldOptionsOpen = false;
 }
 
-void drawWorldOptions(SDL_Renderer* renderer, const Setup& s, const Pointer& pointer)
+auto worldCountFields(Setup& s)
+{
+  std::array<DropDown*, 3 + Core::air_transport::unitCount> fields{
+    &s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount};
+  for (int index = 0; index < Core::air_transport::unitCount; ++index)
+    fields[3 + index] = &s.m_aircraftCounts[index];
+  return fields;
+}
+
+void readWorldOptions(Setup& s, const Core::WorldOptions& options)
+{
+  s.m_gorynychCount.selected = options.m_gorynychCount;
+  s.m_treemanCount.selected = options.m_treemanCount;
+  s.m_trojanHorseCount.selected = options.m_trojanHorseCount;
+  for (int index = 0; index < Core::air_transport::unitCount; ++index)
+    s.m_aircraftCounts[index].selected = options.m_aircraftCounts[index];
+  s.m_enableTerrain.checked = options.m_enableTerrain;
+  s.m_enableWater.checked = options.m_enableWater;
+}
+
+void drawWorldOptions(SDL_Renderer* renderer, Setup& s, const Pointer& pointer)
 {
   constexpr SDL_Color ink{0, 0, 0, 255};
-  const DropDown* counts[] = {&s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount};
+  DrawBackground(renderer, s.theme);
+  const SDL_Rect unitPanel{160, 82, 480, 303};
+  const SDL_Rect terrainPanel{160, 397, 480, 79};
+  for (const auto& panel : {unitPanel, terrainPanel})
+  {
+    SDL_SetRenderDrawColor(renderer, 231, 204, 151, 255);
+    SDL_RenderFillRect(renderer, &panel);
+    DrawBevel(renderer, s.theme, panel, false);
+  }
+  DrawText(renderer, Text::kBlackletter21B, 400, 27, Core::worldcraft::text("setup_world_options"),
+    ink, ink, Align::Centre, false);
+  DrawText(renderer, Text::GameFont(13), 181, 93, Core::worldcraft::text("setup_world_units"),
+    ink, ink, Align::Left, false);
+  DrawText(renderer, Text::GameFont(13), 181, 407, Core::worldcraft::text("setup_world_terrain_water"),
+    ink, ink, Align::Left, false);
+
+  const auto fields = worldCountFields(s);
   const char* labels[] = {"setup_gorynyches", "setup_treemen", "setup_horses"};
-  for (int i = 0; i < 3; ++i)
-    DrawText(renderer, Text::GameFont(11), 693, counts[i]->rect.y + 3, Core::worldcraft::text(labels[i]), ink, ink, Align::Right, false);
-  const SDL_Rect optionPanel{526, 487, 255, 61};
-  SDL_SetRenderDrawColor(renderer, 231, 204, 151, 255);
-  SDL_RenderFillRect(renderer, &optionPanel);
-  DrawBevel(renderer, s.theme, optionPanel, false);
+  DropDown* open = nullptr;
+  for (std::size_t row = 0; row < fields.size(); ++row)
+  {
+    auto& field = *fields[row];
+    const auto& label = row < std::size(labels) ? Core::worldcraft::text(labels[row]) :
+      Core::Rules::UnitLabel(Core::air_transport::firstUnit + static_cast<int>(row - std::size(labels)));
+    DrawText(renderer, Text::GameFont(11), 182, field.rect.y + 3, label, ink, ink, Align::Left, false);
+    if (field.open) open = &field;
+    else DrawDropDown(renderer, s.theme, field, pointer.x, pointer.y, pointer.held, kMenuHeight);
+  }
   const CheckBox* checks[] = {&s.m_enableTerrain, &s.m_enableWater};
   const char* checkLabels[] = {"setup_terrain", "setup_water"};
-  for (int i = 0; i < 2; ++i)
+  for (std::size_t index = 0; index < std::size(checks); ++index)
   {
-    DrawText(renderer, Text::GameFont(11), 733, checks[i]->box.y + 5, Core::worldcraft::text(checkLabels[i]), ink, ink, Align::Right, false);
-    DrawCheckBox(renderer, s.theme, *checks[i], pointer.x, pointer.y, pointer.held);
+    const auto& check = *checks[index];
+    DrawText(renderer, Text::GameFont(11), check.box.x + check.box.w + 7, check.box.y + 5,
+      Core::worldcraft::text(checkLabels[index]), ink, ink, Align::Left, false);
+    DrawCheckBox(renderer, s.theme, check, pointer.x, pointer.y, pointer.held);
   }
+  const auto& back = s.m_backFromWorldOptions;
+  DrawButton(renderer, s.theme, back, StateOf(back, pointer.x, pointer.y, pointer.held));
+  if (open != nullptr) DrawDropDown(renderer, s.theme, *open, pointer.x, pointer.y, pointer.held, kMenuHeight);
 }
 
 void ResetSetup(Setup& s) {
@@ -305,6 +362,8 @@ Core::GameSetup Settings(const Setup& s) {
     game.record = s.record.checked;
     game.m_worldOptions = {s.m_gorynychCount.selected, s.m_treemanCount.selected, s.m_trojanHorseCount.selected,
       s.m_enableTerrain.checked, s.m_enableWater.checked};
+    for (int index = 0; index < Core::air_transport::unitCount; ++index)
+      game.m_worldOptions.m_aircraftCounts[index] = s.m_aircraftCounts[index].selected;
     // A game against the computer allows cheats: its lobby has no box for
     // them. A network game's has (13526).
     game.cheats = Network() ? s.cheats.checked : true;
@@ -437,13 +496,85 @@ std::vector<std::string> SummaryLines(const Setup& s) {
     lines.push_back(Format(9659, yes(game.cheats)));
     lines.push_back(Format(9712, game.population_limit));
     lines.push_back(Format(9797, yes(game.lock_teams)));
-    const auto& options = game.m_worldOptions;
-    lines.push_back(Core::worldcraft::text("setup_gorynyches") + ": " + std::to_string(options.m_gorynychCount));
-    lines.push_back(Core::worldcraft::text("setup_treemen") + ": " + std::to_string(options.m_treemanCount));
-    lines.push_back(Core::worldcraft::text("setup_horses") + ": " + std::to_string(options.m_trojanHorseCount));
-    lines.push_back(Core::worldcraft::text("setup_terrain") + ": " + Core::worldcraft::text(options.m_enableTerrain ? "yes" : "no"));
-    lines.push_back(Core::worldcraft::text("setup_water") + ": " + Core::worldcraft::text(options.m_enableWater ? "yes" : "no"));
     return lines;
+}
+
+void openWorldOptions(Setup& s)
+{
+  const bool allowChanges = !Network() || (Hosting() && !Table().restoring);
+  if (!allowChanges) readWorldOptions(s, s.net->setup.m_worldOptions);
+  for (auto* field : worldCountFields(s))
+  {
+    field->open = false;
+    field->enabled = allowChanges;
+  }
+  s.m_enableTerrain.enabled = s.m_enableWater.enabled = allowChanges;
+  s.m_isWorldOptionsOpen = true;
+  Click();
+}
+
+void scrollDropDown(DropDown& field, const SDL_MouseWheelEvent& event)
+{
+  const int delta = event.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.y : event.y;
+  field.scroll = std::clamp(field.scroll - delta, 0,
+    static_cast<int>(field.items.size()) - DropDownRows(field, kMenuHeight));
+}
+
+void worldOptionsEvent(Setup& s, const SDL_Event& event)
+{
+  const auto fields = worldCountFields(s);
+  if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)
+  {
+    for (auto* field : fields)
+      if (field->open)
+      {
+        field->open = false;
+        return;
+      }
+    s.m_isWorldOptionsOpen = false;
+  }
+  else if (event.type == SDL_MOUSEWHEEL)
+  {
+    for (auto* field : fields)
+      if (field->open)
+      {
+        scrollDropDown(*field, event.wheel);
+        return;
+      }
+  }
+  else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT)
+  {
+    const auto& click = event.button;
+    for (auto* field : fields)
+      if (field->open)
+      {
+        const int before = field->selected;
+        ClickDropDown(*field, click.x, click.y, kMenuHeight);
+        if (Hosting() && field->selected != before) Publish(s);
+        Click();
+        return;
+      }
+    for (auto* field : fields)
+      if (ClickDropDown(*field, click.x, click.y, kMenuHeight))
+      {
+        Click();
+        return;
+      }
+    for (auto* check : {&s.m_enableTerrain, &s.m_enableWater})
+      if (check->enabled && Hit(check->box, click.x, click.y))
+      {
+        check->checked = !check->checked;
+        if (Hosting()) Publish(s);
+        Click();
+        return;
+      }
+  }
+  else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT &&
+           Hit(s.m_backFromWorldOptions.rect, event.button.x, event.button.y))
+  {
+    s.m_isWorldOptionsOpen = false;
+    Click();
+  }
 }
 
 // The Time or the Score row under Victory, when the victory chosen has one,
@@ -467,7 +598,6 @@ std::vector<DropDown*> LobbyDropDowns(Setup& s) {
         if (s.kind != 2) all.push_back(&s.resources);
         for (DropDown* d : {&s.population, &s.reveal, &s.age, &s.victory}) all.push_back(d);
         if (DropDown* d = VictoryDetail(s)) all.push_back(d);
-        for (DropDown* d : {&s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount}) all.push_back(d);
     }
     for (int r = 0; r < Net::kRows; ++r) {
         const Net::Row& row = Table().rows[r];
@@ -574,7 +704,6 @@ void DrawLobby(SDL_Renderer* r, const Pointer& p) {
             DrawCheckBox(r, theme, *c.c, p.x, p.y, p.held);
         }
         DrawButton(r, theme, s.reset, StateOf(s.reset, p.x, p.y, p.held));
-        drawWorldOptions(r, s, p);
     } else {
         DrawText(r, Text::kBlackletter14, 532, 50, Get(9682), ink, ink, Align::Left, false);
         const auto lines = SummaryLines(s);
@@ -583,6 +712,7 @@ void DrawLobby(SDL_Renderer* r, const Pointer& p) {
                      ink, ink, Align::Left, false);
         }
     }
+    DrawButton(r, theme, s.m_worldOptions, StateOf(s.m_worldOptions, p.x, p.y, p.held));
 
     // Chat, the ready check, the technology tree and IP, Start and Cancel.
     DrawText(r, Text::GameFont(4), kChatLabel.x, kChatLabel.y, Get(kChatHead), ink, ink, Align::Left, false);
@@ -671,7 +801,7 @@ void LobbyEvent(const SDL_Event& e, Request& request) {
             }
         }
         if (Hosting() && !Table().restoring) {
-            for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record, &s.cheats, &s.m_enableTerrain, &s.m_enableWater}) {
+            for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record, &s.cheats}) {
                 if (Hit(c->box, e.button.x, e.button.y)) {
                     c->checked = !c->checked;
                     Click();
@@ -689,7 +819,9 @@ void LobbyEvent(const SDL_Event& e, Request& request) {
         ClickListBox(s.chat, e.button.x, e.button.y);
         s.say.focused = Hit(s.say.rect, e.button.x, e.button.y);
     } else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) {
-        if (Hosting() && Hit(s.start.rect, e.button.x, e.button.y)) {
+        if (Hit(s.m_worldOptions.rect, e.button.x, e.button.y)) {
+            openWorldOptions(s);
+        } else if (Hosting() && Hit(s.start.rect, e.button.x, e.button.y)) {
             Click();
             if (const int why = Net::StartRefusal(*s.net); why != 0) {
                 OpenNoticeOf(s, Get(why), false);
@@ -735,7 +867,6 @@ std::vector<DropDown*> SetupDropDowns(Setup& s) {
     if (s.kind != 2) all.push_back(&s.resources);
     for (DropDown* d : {&s.population, &s.reveal, &s.age, &s.victory}) all.push_back(d);
     if (DropDown* d = VictoryDetail(s)) all.push_back(d);
-    for (DropDown* d : {&s.m_gorynychCount, &s.m_treemanCount, &s.m_trojanHorseCount}) all.push_back(d);
     all.push_back(&s.you.civ);
     all.push_back(&s.you.colour);
     all.push_back(&s.you.team);
@@ -803,8 +934,7 @@ void DrawSingle(SDL_Renderer* r, const Pointer& p) {
     for (const CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record}) {
         DrawCheckBox(r, theme, *c, p.x, p.y, p.held);
     }
-    drawWorldOptions(r, s, p);
-    for (const Button* b : {&s.start, &s.cancel, &s.reset}) {
+    for (const Button* b : {&s.start, &s.cancel, &s.reset, &s.m_worldOptions}) {
         DrawButton(r, theme, *b, StateOf(*b, p.x, p.y, p.held));
     }
     // The technology tree: the button art's own picture of it.
@@ -848,7 +978,7 @@ void SingleEvent(const SDL_Event& e, Request& request) {
                 return;
             }
         }
-        for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record, &s.m_enableTerrain, &s.m_enableWater}) {
+        for (CheckBox* c : {&s.team_together, &s.lock_teams, &s.all_techs, &s.record}) {
             if (c->enabled && Hit(c->box, e.button.x, e.button.y)) {
                 c->checked = !c->checked;
                 Click();
@@ -856,7 +986,9 @@ void SingleEvent(const SDL_Event& e, Request& request) {
             }
         }
     } else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) {
-        if (Hit(s.start.rect, e.button.x, e.button.y)) {
+        if (Hit(s.m_worldOptions.rect, e.button.x, e.button.y)) {
+            openWorldOptions(s);
+        } else if (Hit(s.start.rect, e.button.x, e.button.y)) {
             Click();
             request.setup = BuildGame(s);
             request.kind = Request::Kind::StartGame;
@@ -916,11 +1048,7 @@ void OpenLobby(Net::Session& session) {
     // The host's inset opens on the settings it hosted with.
     if (Hosting()) {
         const Core::GameSetup& game = session.setup;
-        s.m_gorynychCount.selected = game.m_worldOptions.m_gorynychCount;
-        s.m_treemanCount.selected = game.m_worldOptions.m_treemanCount;
-        s.m_trojanHorseCount.selected = game.m_worldOptions.m_trojanHorseCount;
-        s.m_enableTerrain.checked = game.m_worldOptions.m_enableTerrain;
-        s.m_enableWater.checked = game.m_worldOptions.m_enableWater;
+        readWorldOptions(s, game.m_worldOptions);
         s.game_type.selected = s.kind;
         for (int i = 0; i < kScriptCount; ++i) {
             if (game.map_script == kScripts[i]) s.map.selected = i;
@@ -949,21 +1077,27 @@ void Update(Request& request) {
 }
 
 void Draw(SDL_Renderer* r, const Pointer& p) {
-    if (Network()) DrawLobby(r, p);
+    auto& s = State();
+    if (s.m_isWorldOptionsOpen && !(Network() && s.notice.open)) {
+        if (Network() && !s.m_enableTerrain.enabled) readWorldOptions(s, s.net->setup.m_worldOptions);
+        drawWorldOptions(r, s, p);
+    } else if (Network()) DrawLobby(r, p);
     else DrawSingle(r, p);
 }
 
 void HandleEvent(const SDL_Event& e, const Pointer& p, Request& request) {
     (void)p;
+    auto& s = State();
+    if (s.m_isWorldOptionsOpen && !(Network() && s.notice.open)) {
+        worldOptionsEvent(s, e);
+        return;
+    }
     if (e.type == SDL_MOUSEWHEEL)
     {
-      auto& s = State();
-      const int delta = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
       for (auto* dropdown : Network() ? LobbyDropDowns(s) : SetupDropDowns(s))
       {
         if (!dropdown->enabled || !dropdown->open) continue;
-        dropdown->scroll = std::clamp(dropdown->scroll - delta, 0,
-          static_cast<int>(dropdown->items.size()) - DropDownRows(*dropdown, kMenuHeight));
+        scrollDropDown(*dropdown, e.wheel);
         return;
       }
     }
