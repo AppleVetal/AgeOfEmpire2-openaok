@@ -46,7 +46,7 @@ The source atlas, exact prompt, and converters are kept in the neighboring
 outputs/trojan-horse-unit working folder. Original AoK assets are not included.
 
 For network play, everyone must use the same build and identical mod files.
-Version 0.5.1: simulation revision 11, saves 19, recordings AOKCREC8.
+Version 0.5.2: simulation revision 11, saves 19, recordings AOKCREC8.
 Older formats are not migrated. The package includes the transport and Gorynych.
 
 Random-map setup offers 0–100 neutral horses across the entire map.

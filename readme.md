@@ -7,7 +7,7 @@ remembers your choice for later launches. Without an installed preference,
 English is the default. `--worldcraft-language en|ru` overrides the saved choice
 for one launch. The original game keeps the language of its data.
 
-## Game setup — Worldcraft 0.5.1
+## Game setup — Worldcraft 0.5.2
 
 On the player selection screen, open **Additional map options**. Under
 **Creatures and transports**, set a map-wide count of **0–100** for Gorynych,

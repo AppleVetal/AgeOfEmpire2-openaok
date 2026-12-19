@@ -1,8 +1,8 @@
 [Russian version](README_ru.txt)
 
-Worldcraft 0.5.1 — villagers create forests, mountains, treants, flowing rivers, and water moats
+Worldcraft 0.5.2 — villagers create forests, mountains, treants, flowing rivers, and water moats
 
-Random-map setup (0.5.1)
+Random-map setup (0.5.2)
   On the player selection screen, set 0–100 Gorynyches, treants and Trojan
   horses of each type across the entire map. Zero disables initial spawning,
   not villager construction. Defaults: 10/10/0. Scroll open lists with the wheel.
