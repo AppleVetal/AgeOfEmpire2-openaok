@@ -1,0 +1,116 @@
+@echo off
+setlocal DisableDelayedExpansion
+set "CLEAN_SELF=%~f0"
+set "CLEAN_PREVIEW=0"
+if /i "%~1"=="/preview" set "CLEAN_PREVIEW=1"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -Command "$s=[IO.File]::ReadAllText($env:CLEAN_SELF); & ([scriptblock]::Create($s.Substring($s.IndexOf('# POWER'+'SHELL_BODY'))))"
+set "result=%errorlevel%"
+if "%CLEAN_PREVIEW%"=="0" pause
+exit /b %result%
+# POWERSHELL_BODY
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $env:CLEAN_SELF
+$preview = $env:CLEAN_PREVIEW -eq '1'
+$items = New-Object 'System.Collections.Generic.List[object]'
+$links = [IO.FileAttributes]::ReparsePoint
+
+function Test-LocalPath($path) {
+    $full = [IO.Path]::GetFullPath($path)
+    if (!$full.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    while ($full -ne $root) {
+        if (![IO.File]::Exists($full) -and ![IO.Directory]::Exists($full)) { return $false }
+        if ([IO.File]::GetAttributes($full) -band $links) { return $false }
+        $full = [IO.Path]::GetDirectoryName($full)
+    }
+    return $true
+}
+
+function Add-TemporaryFile($file, $group, $proof) {
+    if ($file.Attributes -band $links) { return }
+    $items.Add([pscustomobject]@{ Path=$file.FullName; Size=$file.Length
+        Time=$file.LastWriteTimeUtc; Group=$group; Proof=$proof })
+}
+
+function Get-CleanupHash($path) {
+    $stream = [IO.File]::OpenRead($path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+    finally { $sha.Dispose(); $stream.Dispose() }
+}
+
+function Find-PayloadFiles($folder, $base, $map, $proof) {
+    foreach ($file in Get-ChildItem -LiteralPath $folder -Force) {
+        if ($file.Attributes -band $links) { continue }
+        if ($file.PSIsContainer) {
+            Find-PayloadFiles $file.FullName $base $map $proof
+            continue
+        }
+        $key = $file.FullName.Substring($base.Length+1).Replace('\','/')
+        $entry = $map.PSObject.Properties[$key]
+        if ($entry -and $entry.Value.bytes -eq $file.Length -and
+            $entry.Value.sha256 -eq (Get-CleanupHash $file.FullName)) {
+            Add-TemporaryFile $file $base $proof
+        }
+    }
+}
+
+if (!(Test-LocalPath "$root\OpenAoK-source\CMakeLists.txt")) { throw 'Не найден корень проекта OpenAoK.' }
+Write-Host 'Проверка временных файлов OpenAoK. Закройте сборщик и запись тестов.'
+$installer = "$root\OpenAoK-build-support\installer"
+if (Test-LocalPath $installer) {
+    foreach ($work in Get-ChildItem -LiteralPath $installer -Directory) {
+        if ($work.Name -notmatch '^work-\d{8}-\d{6}$' -or ($work.Attributes -band $links)) { continue }
+        $manifest = Join-Path $work.FullName 'payload-manifest.json'
+        if (!(Test-LocalPath $manifest)) { continue }
+        $map = Get-Content -LiteralPath $manifest -Encoding UTF8 -Raw | ConvertFrom-Json
+        if (!$map.PSObject.Properties['.openaok-worldcraft']) { continue }
+        foreach ($name in 'payload','Archive verification','Archive test') {
+            $folder = Join-Path $work.FullName $name
+            if (Test-LocalPath $folder) { Find-PayloadFiles $folder $folder $map $manifest }
+        }
+    }
+}
+foreach ($check in Get-ChildItem -LiteralPath "$root\OpenAoK-source" -Directory -Filter 'verify-*') {
+    if ($check.Attributes -band $links) { continue }
+    $tour = Join-Path $check.FullName 'pov-catalog\tour'
+    if (!(Test-LocalPath $tour)) { continue }
+    foreach ($file in Get-ChildItem -LiteralPath $tour -File -Filter '*.bmp') {
+        if ($file.Length -ne 1440122 -or $file.Name -notmatch '^\d+(-\d+)?\.bmp$') { continue }
+        $log = Join-Path $tour 'times.csv'
+        if ($file.Name -match '^10\d{3}\.bmp$' -and (Test-LocalPath "$tour\input.csv")) { $log = "$tour\input.csv" }
+        if (Test-LocalPath $log) { Add-TemporaryFile $file $tour $log }
+    }
+}
+# Галереи используют свои каталоги frames. Здесь только готовые видеозаписи.
+foreach ($video in 'drive\POV-controls.mp4','installed-052\POV-052.mp4','rotor\Mills.mp4') {
+    $movie = "$root\outputs\pov-check\$video"
+    $frames = Join-Path (Split-Path $movie) 'frames'
+    if (!(Test-LocalPath $movie) -or !(Test-LocalPath $frames)) { continue }
+    $mp4 = Get-Item -LiteralPath $movie
+    if ($mp4.Length -lt 1MB) { continue }
+    foreach ($file in Get-ChildItem -LiteralPath $frames -File -Filter '*.png') {
+        if ($file.Name -match '^\d+\.png$' -and $file.LastWriteTimeUtc -le $mp4.LastWriteTimeUtc) {
+            Add-TemporaryFile $file $frames $movie
+        }
+    }
+}
+if (!$items.Count) { Write-Host 'Временных файлов для удаления нет.'; return }
+foreach ($g in $items | Group-Object Group) {
+    Write-Host ('{0}   {1} файлов   {2:N2} МБ' -f $g.Name,$g.Count,(($g.Group | Measure-Object Size -Sum).Sum / 1MB))
+}
+Write-Host ('Итого {0} файлов, {1:N2} МБ' -f $items.Count,(($items | Measure-Object Size -Sum).Sum / 1MB))
+if ($preview) { return }
+if ((Read-Host 'Для удаления введите YES, для отмены нажмите Enter') -cne 'YES') { Write-Host 'Отменено.'; return }
+$bytes = 0L
+$count = 0
+foreach ($item in $items) {
+    try {
+        if (!(Test-LocalPath $item.Path) -or !(Test-LocalPath $item.Proof)) { continue }
+        $file = Get-Item -LiteralPath $item.Path -Force
+        if ($file.PSIsContainer -or $file.Length -ne $item.Size -or $file.LastWriteTimeUtc -ne $item.Time) { continue }
+        Remove-Item -LiteralPath $file.FullName -Force
+        $bytes += $item.Size
+        $count++
+    } catch { Write-Warning $_.Exception.Message }
+}
+Write-Host ('Удалено {0} файлов ({1:N2} МБ). Пропущено {2}.' -f $count,($bytes / 1MB),($items.Count-$count))

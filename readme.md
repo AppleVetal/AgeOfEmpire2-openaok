@@ -184,6 +184,21 @@ links refer to upstream releases, not builds of this mod.
   <img src="docs/public/images/phone-town.png" width="820" alt="OpenAoK running on an Android phone">
 </p>
 
+## Clean up temporary files on Windows
+
+[Clean-OpenAoK.bat](Clean-OpenAoK.bat) uses Windows PowerShell. It expects the repository folder to be named `OpenAoK-source` and the script to sit **one level above it**, alongside `OpenAoK-build-support` and `outputs`. Running the repository copy directly will fail the workspace check.
+
+Close the installer builder and test recorders. From the repository root in PowerShell, copy the script once and preview the cleanup.
+
+```powershell
+Copy-Item .\Clean-OpenAoK.bat ..\Clean-OpenAoK.bat -Confirm
+..\Clean-OpenAoK.bat /preview
+```
+
+Run `..\Clean-OpenAoK.bat` or double-click the workspace copy. Review the folders, file counts and sizes. Type `YES` to delete permanently or press Enter to cancel. The script reports the number and size of deleted files.
+
+Cleanup covers installer staging files matching the manifest hashes, temporary POV test BMPs and numbered PNG frames for supported video exports with an existing MP4. It leaves installed games, setup executables, source files, gallery images and finished videos in place.
+
 ## Why
 
 Playing Age of Empires II on a phone has been a dream of mine since I was a
