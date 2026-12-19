@@ -131,6 +131,16 @@ namespace Verify
     spawn("WALKTREE", 1, 6);
     spawn("GORYNYCH", 8, 2);
     spawn("air_dirigible", 10, 1);
+    // Две страницы номеров в поле зрения разведчика и неполное здоровье для проверки шкал.
+    for (int i = 0; i < 8; ++i)
+    {
+      const auto soldier = spawn("ARCHR", 7 - i, i - 2);
+      if (soldier != entt::null)
+      {
+        auto& hp = registry.get<c::Health>(soldier);
+        hp.current_hp = std::max(1, hp.max_hp * (i + 2) / 10);
+      }
+    }
     // Вторая точка сравнения. Замок и башня стоят возле прямых дорог.
     spawn("KNGHT", 108 - townX, 116 - townY);
     const auto house = spawn("HOUS", -4, 4);

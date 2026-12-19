@@ -21,6 +21,12 @@ namespace Verify
   public:
     PovTour()
     {
+      if (SDL_getenv("OPENAOK_POV_RECORD"))
+      {
+        m_log.open("pov-catalog/tour/input.csv");
+        if (m_log) m_log << "frame,ms,unit,x,y,yaw,offset,health,alt,page,choices" << std::endl;
+        return;
+      }
       if (!SDL_getenv("OPENAOK_POV_TOUR")) return;
       std::ifstream order("pov-catalog/tour/ids.txt");
       int id = 0;
@@ -34,6 +40,23 @@ namespace Verify
       }
       m_video = SDL_getenv("OPENAOK_POV_VIDEO") != nullptr;
       m_log << (m_video ? "id,frame,art,ms" : "id,angle,art,ms") << std::endl;
+    }
+
+    // Ограниченная запись реальных кадров и ввода без изменения времени симуляции.
+    void record(SDL_Surface* pixels, Uint64 now, entt::entity unit, SDL_FPoint at, float yaw, float offset,
+                bool health, bool alt, std::size_t page, std::size_t choices)
+    {
+      if (!m_ids.empty() || !m_log.is_open() || !m_log || m_step >= 900) return;
+      const std::string name = std::to_string(10000 + m_step);
+      if (SDL_SaveBMP(pixels, ("pov-catalog/tour/" + name + ".bmp").c_str()) != 0)
+      {
+        std::cerr << "[PovTour] " << SDL_GetError() << std::endl;
+        m_log.close();
+        return;
+      }
+      m_log << name << ',' << now << ',' << entt::to_integral(unit) << ',' << at.x << ',' << at.y
+            << ',' << yaw << ',' << offset << ',' << health << ',' << alt << ',' << page << ',' << choices << std::endl;
+      ++m_step;
     }
 
     bool active() const { return m_index < m_ids.size(); }
