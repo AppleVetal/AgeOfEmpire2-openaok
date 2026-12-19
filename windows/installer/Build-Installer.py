@@ -3,9 +3,11 @@ import argparse
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 
 def digest(path):
@@ -20,14 +22,42 @@ def quoted(value):
     return '"' + value.replace("$", "$$") + '"'
 
 
+def generate_catalog(repo, work, payload):
+    tools = repo / "tools/pov"
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Install Node.js and run npm install in tools/pov")
+    env = os.environ.copy()
+    modules = [str(tools / "node_modules"), env.get("NODE_PATH")]
+    env["NODE_PATH"] = os.pathsep.join(filter(None, modules))
+    # Never reuse an old gallery, fit cache or catalog.
+    with tempfile.TemporaryDirectory(dir=work) as temp:
+        stage = Path(temp) / "pov"
+        shutil.copytree(tools, stage, ignore=shutil.ignore_patterns("node_modules", "all", "*.png", "originals.json"))
+        for script in ("sprites.js", "batch.js", "export-pov.js"):
+            print(f"POV: {script}", flush=True)
+            subprocess.run([node, script, str(payload / "assets")], cwd=stage, env=env,
+                           check=True, timeout=1800)
+        items = json.loads((stage / "all/items.json").read_text(encoding="utf-8"))
+    catalog = payload / "assets/pov/buildings.pov"
+    return {"entries": len(items), "models": len({item["base"] for item in items}),
+            "sha256": digest(catalog)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nsis", type=Path, required=True, help="Path to portable makensis.exe")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--engine", type=Path, help="POV executable (default: build/OpenAoK.exe)")
+    parser.add_argument("--mingw-bin", type=Path, help="Matching MinGW bin for dynamically linked winpthreads")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     repo = here.parent.parent
     support = repo.parent / "OpenAoK-build-support"
+    engine = (args.engine or repo / "build/OpenAoK.exe").resolve(strict=True)
+    binary = engine.read_bytes()
+    if b"--pov-test" not in binary or b"buildings.pov" not in binary:
+        parser.error(f"{engine} lacks POV support. Rebuild OpenAoK or pass --engine.")
     output = (args.output or repo.parent / "installers").resolve()
     work = support / "installer" / datetime.now().strftime("work-%Y%m%d-%H%M%S")
     payload = work / "payload"
@@ -47,8 +77,8 @@ def main():
                     if name.lower() in {".gitignore", "__pycache__"} or
                     (Path(directory).name.lower() == "sound" and name.lower() == "stream")])
 
-    for name in ("OpenAoK.exe", "SDL2.dll"):
-        copy(repo / "build" / name, "build/" + name)
+    copy(engine, "build/OpenAoK.exe")
+    copy(repo / "build/SDL2.dll", "build/SDL2.dll")
     for folder in ("extracted_data", "sprites", "original/Campaign", "original/History",
                    "original/Scenario", "original/interfac_extracted", "original/Avi", "original/Sound"):
         tree(repo / "assets" / folder, "assets/" + folder)
@@ -61,6 +91,17 @@ def main():
     tree(repo / "fonts", "fonts")
     tree(repo / "mods/worldcraft", "mods/worldcraft")
     tree(repo / "LICENSES", "LICENSES")
+    allowed = {"build/OpenAoK.exe", "build/SDL2.dll"}
+    if b"libwinpthread-1.dll" in binary.lower():
+        compiler = shutil.which("g++")
+        if not args.mingw_bin and not compiler:
+            parser.error("This EXE requires libwinpthread-1.dll. Pass --mingw-bin.")
+        mingw = args.mingw_bin or Path(compiler).parent
+        licenses = mingw.parent / "share/licenses/libwinpthread"
+        copy(mingw / "libwinpthread-1.dll", "build/libwinpthread-1.dll")
+        copy(licenses / "COPYING", "LICENSES/mingw-runtime.txt")
+        copy(licenses / "mingw-w64-libraries/winpthreads/COPYING", "LICENSES/winpthreads.txt")
+        allowed.add("build/libwinpthread-1.dll")
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         copy(repo / name, name)
     copy(support / "deps/SDL2-2.32.10/LICENSE.txt", "LICENSES/SDL2.txt")
@@ -79,15 +120,16 @@ def main():
     for relative in required:
         if not (payload / relative).is_file():
             raise FileNotFoundError(f"Missing runtime file: {relative}")
+    pov = generate_catalog(repo, work, payload)
     forbidden = [path for path in payload.rglob("*") if path.is_file() and
         path.suffix.lower() in {".exe", ".dll", ".py", ".ps1", ".cpp", ".h", ".obj"} and
-        path.relative_to(payload).as_posix() not in {"build/OpenAoK.exe", "build/SDL2.dll"}]
+        path.relative_to(payload).as_posix() not in allowed]
     if forbidden:
         raise ValueError(f"Unexpected executable/development files: {forbidden}")
     version = json.loads((payload / "mods/worldcraft/manifest.json").read_text(encoding="utf-8"))["version"]
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     source_changes = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=repo)
-    info = {"version": version, "engineCommit": commit, "engineSha256": digest(payload / "build/OpenAoK.exe"),
+    info = {"version": version, "pov": pov, "engineCommit": commit, "engineSha256": digest(payload / "build/OpenAoK.exe"),
             "sourceModified": bool(source_changes), "sourceDiffSha256": hashlib.sha256(source_changes).hexdigest(),
             "source": "https://github.com/AppleVetal/AgeOfEmpire2-openaok", "gameData": "local user copy",
             "developmentToolsRequired": False, "installerCompiler": subprocess.check_output([str(nsis), "/VERSION"], text=True).strip()}

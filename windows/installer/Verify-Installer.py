@@ -17,10 +17,16 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-language", choices=("en", "ru"), default="ru")
+    parser.add_argument("--output", type=Path, help="Output directory passed to Build-Installer.py")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
-    receipt = json.loads((repo.parent / "installers/installer-manifest.json").read_text())
+    output = args.output or repo.parent / "installers"
+    receipt = json.loads((output / "installer-manifest.json").read_text(encoding="utf-8"))
     work = Path(receipt["work"]).resolve()
+    manifest = json.loads((work / "payload-manifest.json").read_text(encoding="utf-8"))
+    catalog = manifest.get("assets/pov/buildings.pov")
+    if not catalog or catalog["sha256"] != receipt.get("pov", {}).get("sha256"):
+        raise RuntimeError("Missing or mismatched POV catalog in the installer manifest")
     destination = (work / "Test Installation").resolve()
     if not destination.is_relative_to(work) or destination.exists():
         raise RuntimeError("The installer test requires a fresh directory inside its work folder")
@@ -46,7 +52,6 @@ def main():
         startupinfo=startup, creationflags=subprocess.CREATE_NO_WINDOW, timeout=300)
     if installed.returncode:
         raise RuntimeError(f"Silent install failed: {installed.returncode}")
-    manifest = json.loads((work / "payload-manifest.json").read_text())
     for relative, expected in manifest.items():
         actual = destination / relative
         if not actual.is_file() or actual.stat().st_size != expected["bytes"] or sha256(actual) != expected["sha256"]:

@@ -3,6 +3,8 @@
 /assets/original/
 /assets/extracted_data/
 /assets/sprites/
+/assets/pov/buildings.pov
+/tools/pov/node_modules/
 /assets/.prepared
 *.iso
 *.ISO

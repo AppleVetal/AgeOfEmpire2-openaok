@@ -2,6 +2,11 @@
 
 OpenAoK Worldcraft 0.5.1
 
+Third-person camera (POV)
+  In windowed mode, select a unit and press F8. Shift+F8 opens one pinned
+  view per selected unit. Middle-click a building to inspect it, drag to
+  orbit, press T for an overhead view or B to compare with flat sprites.
+
 Random-map setup (0.5.1)
   On the player selection screen, set 0–100 Gorynyches, treants and Trojan
   horses of each type across the entire map. Zero disables initial spawning,
