@@ -1,13 +1,17 @@
 [Russian version](PLAY_ru.txt)
 
-OpenAoK Worldcraft 0.5.1
+OpenAoK Worldcraft 0.5.2
 
 Third-person camera (POV)
   In windowed mode, select a unit and press F8. Shift+F8 opens one pinned
   view per selected unit. Middle-click a building to inspect it, drag to
   orbit, press T for an overhead view or B to compare with flat sprites.
+  W/S move forward and back, A/D steer. Right-drag to look around.
+  Left-click or use Alt+1–9 to switch units. Alt+0 changes the number page.
+  Tab / Shift+Tab choose nearest / farthest. Ctrl+arrows choose by direction.
+  H toggles health bars, E acts and Space stops the unit.
 
-Random-map setup (0.5.1)
+Random-map setup (0.5.2)
   On the player selection screen, set 0–100 Gorynyches, treants and Trojan
   horses of each type across the entire map. Zero disables initial spawning,
   not villager construction. Defaults: 10/10/0. Scroll open lists with the wheel.

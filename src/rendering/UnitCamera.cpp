@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -281,6 +282,7 @@ namespace Rendering
     struct Billboard
     {
       std::vector<Layer> m_layers;
+      SDL_FRect m_dest{};
       Texture m_canvas{nullptr, SDL_DestroyTexture};
       int m_width = 0;
       int m_height = 0;
@@ -367,6 +369,7 @@ namespace Rendering
       bool draw(SDL_Renderer* renderer, const Projection& anchor, const Item& item, int player,
                 bool isFogged, bool isForeground, entt::entity& hit)
       {
+        m_dest = {};
         if (m_layers.empty()) return true;
         SDL_Rect bounds = m_layers.front().m_rect;
         for (const auto& layer : m_layers) SDL_UnionRect(&bounds, &layer.m_rect, &bounds);
@@ -396,6 +399,7 @@ namespace Rendering
                                 dest.y < height * 0.8f && dest.y + dest.h > height * 0.4f;
         const Uint8 opacity = isBlocking ? 64 : distanceAlpha(item.m_depth);
 
+        if (opacity) m_dest = dest;
         if (opacity < 255) SDL_SetTextureAlphaMod(texture, opacity);
         if (isFogged) SDL_SetTextureColorMod(texture, 112, 119, 125);
         const int status = SDL_RenderCopyExF(renderer, texture, &src, &dest, 0.0, nullptr, flip);
@@ -428,6 +432,131 @@ namespace Rendering
       SDL_RenderGeometry(renderer, nullptr, vertices, sides + 1, indices, sides * 3);
     }
 
+    // Экранная метка хранит положение относительно юнита в осях камеры.
+    struct UnitMark
+    {
+      entt::entity m_unit;
+      SDL_Point m_top;
+      int m_height;
+      float m_side, m_ahead;
+      int m_hp, m_maxHp;
+      bool m_isOurs;
+      unsigned m_covered = 0;
+      SDL_Rect m_badge{};
+    };
+
+    // Для каждого окна используем только видимые объекты последнего кадра.
+    struct Targets
+    {
+      std::vector<UnitMark> m_marks;
+      std::vector<entt::entity> m_choices;
+      std::size_t m_page = 0;
+      bool m_showHealth = false;
+      bool m_alt = false;
+      SDL_Point m_click{-1, -1};
+      entt::entity m_clicked = entt::null;
+
+      void clear()
+      {
+        m_marks.clear();
+        m_choices.clear();
+        m_page = 0;
+        m_click = {-1, -1};
+        m_clicked = entt::null;
+      }
+
+      // Ближний непрозрачный объект перекрывает щелчок и метки дальних юнитов.
+      template<class Covers>
+      void occlude(Covers covers, bool opaque)
+      {
+        if (m_click.x >= 0 && covers(m_click.x, m_click.y)) m_clicked = entt::null;
+        if (!opaque) return;
+        for (auto& mark : m_marks)
+          for (int i = 0; i < 3; ++i)
+            if (covers(mark.m_top.x, mark.m_top.y + mark.m_height * (i + 1) / 4))
+              mark.m_covered |= 1u << i;
+      }
+
+      entt::entity number(std::size_t index) const
+      {
+        const auto slot = m_page * 9 + index;
+        return slot < m_choices.size() ? m_choices[slot] : entt::null;
+      }
+
+      entt::entity neighbour(SDL_Scancode key, bool farthest) const
+      {
+        float best = -1;
+        entt::entity result = entt::null;
+        for (const auto& mark : m_marks)
+        {
+          if (!mark.m_isOurs) continue;
+          float score = std::hypot(mark.m_side, mark.m_ahead);
+          if (key == SDL_SCANCODE_TAB)
+            score = farthest ? score : 1 / (1 + score);
+          else
+          {
+            const float along = key == SDL_SCANCODE_UP ? mark.m_ahead :
+                                key == SDL_SCANCODE_DOWN ? -mark.m_ahead :
+                                key == SDL_SCANCODE_LEFT ? -mark.m_side : mark.m_side;
+            if (along <= 0.001f) continue;
+            // При одинаковом расстоянии предпочитаем цель ближе к выбранной оси.
+            score = along / (score * (1 + score));
+          }
+          if (score > best)
+          {
+            best = score;
+            result = mark.m_unit;
+          }
+        }
+        return result;
+      }
+
+      void draw(SDL_Renderer* renderer, bool isRussian)
+      {
+        m_marks.erase(std::remove_if(m_marks.begin(), m_marks.end(),
+          [](const UnitMark& mark) { return mark.m_covered == 7; }), m_marks.end());
+        m_choices.clear();
+        for (const auto& mark : m_marks)
+          if (mark.m_isOurs) m_choices.push_back(mark.m_unit);
+        std::sort(m_choices.begin(), m_choices.end());
+        if (m_page * 9 >= m_choices.size()) m_page = 0;
+        if (m_alt)
+        {
+          std::string tip = isRussian ? "Alt + 1–9   Выбрать" : "Alt + 1–9   Select";
+          if (m_choices.size() > 9)
+            tip += "     Alt + 0   " + std::to_string(m_page + 1) + "/" + std::to_string((m_choices.size() + 8) / 9);
+          Text::DrawOutlined(renderer, Text::kGeorgia9B, (width - Text::Width(Text::kGeorgia9B, tip)) / 2,
+                             10, tip, {255, 225, 152, 255}, {25, 24, 22, 255});
+        }
+        for (auto& mark : m_marks)
+        {
+          const int x = std::clamp(mark.m_top.x, 23, width - 23);
+          const int y = std::clamp(mark.m_top.y - 10, 53, height - 36);
+          if (m_showHealth)
+          {
+            SDL_Rect bar{x - 21, y, 42, 7};
+            SDL_SetRenderDrawColor(renderer, 24, 20, 17, 255);
+            SDL_RenderFillRect(renderer, &bar);
+            const float hp = std::min(1.0f, static_cast<float>(mark.m_hp) / mark.m_maxHp);
+            bar = {x - 20, y + 1, std::max(1, static_cast<int>(hp * 40)), 5};
+            SDL_SetRenderDrawColor(renderer, hp > 0.5f ? 88 : 247, hp > 0.5f ? 217 : hp > 0.25f ? 184 : 75, 64, 255);
+            SDL_RenderFillRect(renderer, &bar);
+          }
+          if (!m_alt || !mark.m_isOurs) continue;
+          const auto index = std::lower_bound(m_choices.begin(), m_choices.end(), mark.m_unit) - m_choices.begin();
+          if (static_cast<std::size_t>(index / 9) != m_page) continue;
+          const auto digit = std::to_string(1 + index % 9);
+          mark.m_badge = {x - 11, y - (m_showHealth ? 24 : 16), 22, 22};
+          SDL_SetRenderDrawColor(renderer, 26, 46, 77, 255);
+          SDL_RenderFillRect(renderer, &mark.m_badge);
+          SDL_SetRenderDrawColor(renderer, 255, 221, 142, 255);
+          SDL_RenderDrawRect(renderer, &mark.m_badge);
+          Text::Draw(renderer, Text::kGeorgia10B, x - Text::Width(Text::kGeorgia10B, digit) / 2,
+                     mark.m_badge.y + 3, digit, {255, 244, 210, 255});
+        }
+      }
+    };
+
     // Параметры одного кадра. Объекты игры читаются и за пределами основного экрана.
     struct Scene
     {
@@ -444,6 +573,8 @@ namespace Rendering
       float m_focusDepth;
       Verify::PovTour& m_tour;
       Uint64 m_animationMs;
+      Targets& m_targets;
+      int m_driverHeading;
 
       bool drawBuilding(SDL_Renderer* renderer, const Item& item, int player, float ground, const Projection& anchor,
                         bool isFogged, bool isForeground, entt::entity& hit) const
@@ -463,6 +594,7 @@ namespace Rendering
                                 opacity, isFogged, site, gate && gate->open, m_animationMs};
         if (!m_buildings.draw(renderer, m_camera, pose)) return false;
         if (opacity == 0) return true;
+        m_targets.occlude([&](int x, int y) { return m_buildings.covers(x, y); }, opacity == 255);
         if (item.m_root == m_focus && m_tour.active()) m_tour.drawn(artId);
         if (m_buildings.covers(m_pick.x, m_pick.y)) m_picked = isFogged ? entt::null : item.m_root;
         if (!isForeground && m_buildings.covers(width / 2, height / 2)) hit = isFogged ? entt::null : item.m_root;
@@ -493,6 +625,8 @@ namespace Rendering
                        entt::entity& hit) const
       {
         items.clear();
+        m_targets.m_marks.clear();
+        m_targets.m_clicked = entt::null;
         const auto player = Core::LocalPlayer();
         // Для 3D важна сама постройка. У некоторых стен нет базового слоя в наборе SLP цивилизации.
         const auto view = m_registry.view<const components::Transform>();
@@ -571,7 +705,8 @@ namespace Rendering
           {
             const auto& part = items[i++];
             const auto& layer = m_registry.get<components::Sprite>(part.m_entity);
-            const int facing = structure >= 0 ? layer.heading : m_camera.relativeHeading(layer.heading);
+            const int heading = item.m_root == m_unit && m_driverHeading >= 0 ? m_driverHeading : layer.heading;
+            const int facing = structure >= 0 ? heading : m_camera.relativeHeading(static_cast<uint8_t>(heading));
             if (const auto* parts = m_registry.try_get<components::SpritePieces>(part.m_entity))
             {
               for (int p = 0; p < parts->count; ++p)
@@ -608,6 +743,29 @@ namespace Rendering
           entt::entity skip = entt::null;
           if (!object.draw(renderer, projected, item, colour, isFogged, foreground,
                            item.m_root == m_unit ? skip : hit)) return false;
+          const auto& box = object.m_dest;
+          if (box.w <= 0 || box.h <= 0) continue;
+          auto covers = [&](int x, int y)
+          {
+            if (x < box.x || y < box.y || x >= box.x + box.w || y >= box.y + box.h) return false;
+            const float scale = pixelsPerTile / projected.m_scale;
+            return object.covers(static_cast<int>(std::floor((x - projected.m_point.x) * scale)),
+                                 static_cast<int>(std::floor((y - projected.m_point.y) * scale)));
+          };
+          m_targets.occlude(covers, !foreground);
+          if (structure >= 0 || isFogged || !owner || owner->player_id == Core::PLAYER_GAIA ||
+              m_registry.any_of<components::Dying, components::Corpse>(item.m_root)) continue;
+          const auto* health = m_registry.try_get<components::Health>(item.m_root);
+          if (!health || health->current_hp <= 0 || health->max_hp <= 0) continue;
+          const bool ours = item.m_root != m_unit && canFollow(m_registry, item.m_root);
+          if (ours && m_targets.m_click.x >= 0 && covers(m_targets.m_click.x, m_targets.m_click.y))
+            m_targets.m_clicked = item.m_root;
+          const float dx = item.m_x - at.x, dy = item.m_y - at.y;
+          const auto dir = m_camera.m_forward;
+          m_targets.m_marks.push_back({item.m_root,
+            {static_cast<int>(box.x + box.w / 2), static_cast<int>(box.y)}, static_cast<int>(box.h),
+            dy * dir.x - dx * dir.y, dx * dir.x + dy * dir.y,
+            health->current_hp, health->max_hp, ours});
         }
         return true;
       }
@@ -631,6 +789,66 @@ namespace Rendering
     entt::entity m_unit = entt::null;
     bool m_isPinned = false;
     bool m_anchorBuildings = true;
+    Targets m_targets;
+    bool m_isLooking = false;
+    SDL_Point m_dragStart{};
+    float m_startOffset = 0;
+    float m_startElevation = 0;
+    Uint32 m_lookStartMs = 0;
+    bool m_manualHeading = false;
+    uint8_t m_lastHeading = 0;
+
+    bool lookAt(int x, int y)
+    {
+      const int dx = x - m_dragStart.x, dy = y - m_dragStart.y;
+      // При потере указателя Windows может передать начало клиентской области.
+      if ((x == 0 && y == 0) || (std::abs(dx) < 4 && std::abs(dy) < 4)) return false;
+      int w, h;
+      SDL_GetWindowSize(m_window.get(), &w, &h);
+      const float scale = std::min(float(w) / width, float(h) / height);
+      if (scale <= 0) return false;
+      // Смещение от места нажатия устойчиво к потере промежуточных событий SDL.
+      m_orbit.m_offset = std::remainder(m_startOffset - dx * 0.00625f / scale, turn);
+      const float limit = turn * 0.25f + (m_orbit.m_focus == entt::null ? 0.195f : 0.0f);
+      if (!m_orbit.m_overhead)
+        m_orbit.m_elevation = std::clamp(m_startElevation + dy * 0.003125f / scale, 0.22f, limit);
+      return true;
+    }
+
+    void selectUnit(const entt::registry& registry, entt::entity unit)
+    {
+      if (unit == m_unit || !canFollow(registry, unit) ||
+          !ECS::Vision::Shows(registry, Core::LocalPlayer(), unit)) return;
+      m_control.release();
+      m_unit = unit;
+      m_isReady = false;
+      m_isPinned = true;
+      m_hit = entt::null;
+      m_targets.clear();
+    }
+
+    bool shortcut(const entt::registry& registry, const SDL_KeyboardEvent& event)
+    {
+      const auto code = event.keysym.scancode;
+      auto& targets = m_targets;
+      if (code == SDL_SCANCODE_LALT || code == SDL_SCANCODE_RALT)
+      {
+        targets.m_alt = event.type == SDL_KEYDOWN;
+        if (!targets.m_alt) targets.m_page = 0;
+        return true;
+      }
+      if (event.type != SDL_KEYDOWN || event.repeat) return false;
+      if (code == SDL_SCANCODE_H) targets.m_showHealth = !targets.m_showHealth;
+      else if (targets.m_alt && code == SDL_SCANCODE_0)
+        targets.m_page = (targets.m_page + 1) % std::max<std::size_t>(1, (targets.m_choices.size() + 8) / 9);
+      else if (targets.m_alt && code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_9)
+        selectUnit(registry, targets.number(code - SDL_SCANCODE_1));
+      else if (code == SDL_SCANCODE_TAB || ((event.keysym.mod & KMOD_CTRL) &&
+               code >= SDL_SCANCODE_RIGHT && code <= SDL_SCANCODE_UP))
+        selectUnit(registry, targets.neighbour(code, (event.keysym.mod & KMOD_SHIFT) != 0));
+      else return false;
+      return true;
+    }
     float m_yaw = 0.0f;
     Uint64 m_lastDraw = 0;
 
@@ -642,6 +860,7 @@ namespace Rendering
       if (!canFollow(registry, selected))
       {
         m_unit = entt::null;
+        m_targets.clear();
         m_isReady = false;
         SDL_SetRenderDrawColor(renderer, 27, 40, 51, 255);
         SDL_RenderClear(renderer);
@@ -656,6 +875,9 @@ namespace Rendering
       const float desired = sprite.heading * headingStep;
       if (!m_isReady || m_unit != selected)
       {
+        m_control.release();
+        m_targets.clear();
+        m_manualHeading = false;
         m_isReady = true;
         m_unit = selected;
         m_yaw = desired;
@@ -663,13 +885,21 @@ namespace Rendering
         m_orbit.m_focus = entt::null;
         m_pick = {-1, -1};
       }
-      // Кратчайший поворот, в том числе через границу 255/0.
-      // Во время движения вбок или назад камера не должна разворачивать саму систему управления.
-      if (!m_control.isMoving() && m_orbit.m_focus == entt::null)
+      // Курс независим от обзора. На месте меняется направление POV,
+      // а симуляция получает обычные приказы только при движении.
+      if (m_control.isDriving())
+      {
+        constexpr float turnRate = turn / 3.6f;
+        m_yaw = std::remainder(m_yaw + m_control.steering() * turnRate * std::min(dt, 0.1f), turn);
+        m_manualHeading = true;
+      }
+      else if (sprite.heading != m_lastHeading) m_manualHeading = false;
+      m_lastHeading = sprite.heading;
+      if (!m_manualHeading && m_orbit.m_focus == entt::null)
         m_yaw = std::remainder(m_yaw + std::remainder(desired - m_yaw, turn) * (1 - std::exp(-8 * dt)), turn);
       const auto& grid = Ground::SeenGrid(simulation);
       auto& focus = m_orbit.m_focus;
-      if (focus != entt::null && (m_control.isMoving() || !registry.valid(focus) ||
+      if (focus != entt::null && (m_control.isDriving() || !registry.valid(focus) ||
           !registry.all_of<components::Transform>(focus) || !ECS::Vision::Shows(registry, Core::LocalPlayer(), focus)))
         focus = entt::null;
       if (m_tour.active())
@@ -711,9 +941,16 @@ namespace Rendering
       drawTerrain(renderer, camera, grid, vision, m_items);
       entt::entity picked = entt::null;
       const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, m_buildings,
-                        m_pick, picked, focus, camera.depth(at.x, at.y), m_tour, m_tour.animationMs(m_lastDraw)};
+                        m_pick, picked, focus, camera.depth(at.x, at.y), m_tour, m_tour.animationMs(m_lastDraw),
+                        m_targets, m_manualHeading ? static_cast<uint8_t>(std::lround(m_yaw / headingStep)) : -1};
       m_hit = entt::null;
       if (!scene.drawObjects(renderer, m_items, m_object, m_hit)) return false;
+      m_targets.draw(renderer, isRussian);
+      if (m_targets.m_click.x >= 0)
+      {
+        m_targets.m_click = {-1, -1};
+        selectUnit(registry, m_targets.m_clicked);
+      }
       if (m_pick.x >= 0)
       {
         focus = picked;
@@ -731,11 +968,11 @@ namespace Rendering
       const char* buildings = m_anchorBuildings ? (isRussian ? "B  Объёмные здания" : "B  360 buildings") :
                                                  (isRussian ? "B  Плоские спрайты" : "B  Flat sprites");
       const char* mouse = focus != entt::null ? (isRussian ? "ЛКМ  Обход     ПКМ  К юниту" : "Drag to orbit     RMB  Return") :
-                          (isRussian ? "СКМ  Осмотреть здание" : "MMB  Inspect building");
+                          (isRussian ? "ЛКМ  Выбрать    ПКМ  Обзор    Alt  Номера    H  Здоровье" :
+                                       "LMB  Select    RMB  Look    Alt  Numbers    H  Health");
       const char* top = m_orbit.m_overhead ? (isRussian ? "T  Вернуть наклон" : "T  Restore tilt") :
                                             (isRussian ? "T  Вид сверху" : "T  Top view");
-      if (m_anchorBuildings || focus != entt::null)
-        Text::DrawOutlined(renderer, Text::kGeorgia9B, 12, height - 26, mouse, {255, 225, 152, 255}, {25, 24, 22, 255});
+      Text::DrawOutlined(renderer, Text::kGeorgia9B, 12, height - 26, mouse, {255, 225, 152, 255}, {25, 24, 22, 255});
       Text::DrawOutlined(renderer, Text::kGeorgia9B, width - 12 - Text::Width(Text::kGeorgia9B, top),
                          height - 26, top, {255, 225, 152, 255}, {25, 24, 22, 255});
       Text::DrawOutlined(renderer, Text::kGeorgia9B, width - 12 - Text::Width(Text::kGeorgia9B, buildings),
@@ -897,7 +1134,13 @@ namespace Rendering
       case SDL_WINDOWEVENT_ENTER: SDL_ShowCursor(SDL_ENABLE); break;
       case SDL_WINDOWEVENT_LEAVE: SDL_ShowCursor(SDL_DISABLE); break;
       case SDL_WINDOWEVENT_FOCUS_LOST:
-      case SDL_WINDOWEVENT_MINIMIZED: view.m_control.release(); break;
+      case SDL_WINDOWEVENT_MINIMIZED:
+        view.m_control.release();
+        view.m_targets.m_alt = false;
+        view.m_targets.m_page = 0;
+        view.m_targets.m_click = {-1, -1};
+        view.m_isLooking = false;
+        break;
       default: break;
       }
     }
@@ -911,7 +1154,8 @@ namespace Rendering
         view.m_anchorBuildings = !view.m_anchorBuildings;
       else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_T)
         view.m_orbit.m_overhead = !view.m_orbit.m_overhead;
-      else if (allowToggle && view.m_isReady) view.m_control.key(event.key);
+      else if (allowToggle && !view.shortcut(simulation.GetRegistry(), event.key) && view.m_isReady)
+        view.m_control.key(event.key);
     }
     else if (event.type == SDL_MOUSEWHEEL)
     {
@@ -920,7 +1164,20 @@ namespace Rendering
       view.m_orbit.m_distance = std::clamp(view.m_orbit.m_distance - step * 0.4f, 2.5f,
                                                view.m_orbit.m_focus == entt::null ? 8.0f : 13.0f);
     }
-    else if (event.type == SDL_MOUSEMOTION && (event.motion.state & SDL_BUTTON_LMASK))
+    else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_RIGHT)
+    {
+      view.m_isLooking = true;
+      view.m_lookStartMs = event.button.timestamp;
+      view.m_startOffset = view.m_orbit.m_offset;
+      view.m_startElevation = view.m_orbit.m_elevation;
+      view.m_dragStart = {event.button.x, event.button.y};
+    }
+    else if (event.type == SDL_MOUSEMOTION && view.m_isLooking)
+    {
+      view.lookAt(event.motion.x, event.motion.y);
+    }
+    else if (event.type == SDL_MOUSEMOTION && view.m_orbit.m_focus != entt::null &&
+             (event.motion.state & SDL_BUTTON_LMASK))
     {
       auto& orbit = view.m_orbit;
       orbit.m_offset = std::remainder(orbit.m_offset - event.motion.xrel * 0.008f, turn);
@@ -928,12 +1185,20 @@ namespace Rendering
       if (!orbit.m_overhead)
         orbit.m_elevation = std::clamp(orbit.m_elevation + event.motion.yrel * 0.004f, 0.22f, limit);
     }
-    else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_RIGHT)
+    else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_RIGHT)
     {
-      view.m_orbit = Orbit{};
-      view.m_pick = {-1, -1};
+      // Короткий щелчок сбрасывает обзор даже при ложном движении от захвата мыши.
+      constexpr Uint32 clickMs = 180;
+      if (view.m_isLooking && (event.button.timestamp - view.m_lookStartMs <= clickMs ||
+                               !view.lookAt(event.button.x, event.button.y)))
+      {
+        view.m_orbit = Orbit{};
+        view.m_pick = {-1, -1};
+      }
+      view.m_isLooking = false;
     }
-    else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_MIDDLE && view.m_anchorBuildings)
+    else if (event.type == SDL_MOUSEBUTTONDOWN && (event.button.button == SDL_BUTTON_LEFT ||
+             (event.button.button == SDL_BUTTON_MIDDLE && view.m_anchorBuildings)))
     {
       int w, h;
       SDL_GetWindowSize(view.m_window.get(), &w, &h);
@@ -942,7 +1207,22 @@ namespace Rendering
       {
         const int x = static_cast<int>(std::floor((event.button.x - (w - width * scale) / 2) / scale));
         const int y = static_cast<int>(std::floor((event.button.y - (h - height * scale) / 2) / scale));
-        if (x >= 0 && x < width && y >= 0 && y < height) view.m_pick = {x, y};
+        if (x < 0 || x >= width || y < 0 || y >= height) return true;
+        if (event.button.button == SDL_BUTTON_MIDDLE) view.m_pick = {x, y};
+        else
+        {
+          const SDL_Point point{x, y};
+          if (view.m_targets.m_alt)
+          {
+            for (const auto& mark : view.m_targets.m_marks)
+              if (SDL_PointInRect(&point, &mark.m_badge))
+              {
+                view.selectUnit(simulation.GetRegistry(), mark.m_unit);
+                return true;
+              }
+          }
+          view.m_targets.m_click = point;
+        }
       }
     }
     return true;
@@ -962,7 +1242,7 @@ namespace Rendering
         continue;
       }
       view->m_control.update(simulation, view->m_unit, view->m_hit,
-                             view->m_yaw + view->m_orbit.m_offset + turn / 8);
+                             view->m_yaw + turn / 8);
     }
   }
 
@@ -1025,6 +1305,13 @@ namespace Rendering
     {
       if (!view.m_tour.capture(m_pixels.get())) return false;
       if (!view.m_tour.active()) view.m_orbit = Orbit{};
+    }
+    else if (view.m_isReady && SDL_getenv("OPENAOK_POV_RECORD"))
+    {
+      const auto& at = simulation.GetRegistry().get<components::Transform>(view.m_unit);
+      const auto& targets = view.m_targets;
+      view.m_tour.record(m_pixels.get(), now, view.m_unit, position(at, alpha), view.m_yaw, view.m_orbit.m_offset,
+                         targets.m_showHealth, targets.m_alt, targets.m_page, targets.m_choices.size());
     }
     return view.present(m_pixels.get());
   }

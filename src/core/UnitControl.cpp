@@ -144,8 +144,7 @@ namespace Core
       }
     }
     const int forward = ((m_keys & 0x11) != 0) - ((m_keys & 0x44) != 0);
-    const int right = ((m_keys & 0x22) != 0) - ((m_keys & 0x88) != 0);
-    if (!forward && !right)
+    if (!forward)
     {
       if (isMoving()) CommandQueue::Get().PushCommand(StopCommand{unit, LocalPlayer()});
       m_moving = entt::null;
@@ -155,11 +154,12 @@ namespace Core
     // Короткая цель впереди. Маршрут, проходимость, взлёт и столкновения остаются у симуляции.
     const auto& grid = simulation.GetGrid();
     const auto& at = registry.get<c::Transform>(unit).position;
-    const float angle = yaw + std::atan2(static_cast<float>(right), static_cast<float>(forward));
-    const float x = std::clamp(at.x.ToFloat() + 1.6f * std::cos(angle), 0.0f, static_cast<float>(grid.GetWidth() - 1));
-    const float y = std::clamp(at.y.ToFloat() + 1.6f * std::sin(angle), 0.0f, static_cast<float>(grid.GetHeight() - 1));
+    // Руль меняет курс в окне POV. Обзор мышью не меняет цель движения.
+    const float angle = yaw;
+    const float x = std::clamp(at.x.ToFloat() + forward * 1.6f * std::cos(angle), 0.0f, static_cast<float>(grid.GetWidth() - 1));
+    const float y = std::clamp(at.y.ToFloat() + forward * 1.6f * std::sin(angle), 0.0f, static_cast<float>(grid.GetHeight() - 1));
     CommandQueue::Get().PushCommand(MoveCommand{unit, Fixed32(x), Fixed32(y), LocalPlayer()});
     m_moving = unit;
-    m_nextTick = simulation.Tick() + 10;
+    m_nextTick = simulation.Tick() + (steering() ? 4 : 10);
   }
 }

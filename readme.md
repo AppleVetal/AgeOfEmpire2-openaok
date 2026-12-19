@@ -7,7 +7,7 @@ remembers your choice for later launches. Without an installed preference,
 English is the default. `--worldcraft-language en|ru` overrides the saved choice
 for one launch. The original game keeps the language of its data.
 
-## Game setup — Worldcraft 0.5.1
+## Game setup — Worldcraft 0.5.2
 
 On the player selection screen, open **Additional map options**. Under
 **Creatures and transports**, set a map-wide count of **0–100** for Gorynych,
@@ -251,12 +251,18 @@ For a group it follows the unit shown in the command panel.
 **Shift+F8** opens one pinned window per selected unit and brings existing
 views to the front. Controls apply only to the unit in the active window.
 
-- Move relative to the camera with **WASD** or the **arrow keys**.
-  Release the keys to stop moving.
+- **W/S** or **Up/Down** move forward and back. **A/D** or **Left/Right**
+  steer smoothly. Release the keys to stop moving.
 - Aim at a target and press **E** when an action prompt appears.
   **Space** cancels the current order.
-- Drag with the left mouse button to look around, scroll to change
-  distance and right-click to reset the view.
+- Right-drag to look around without steering. Right-click to reset the
+  view and scroll to change distance.
+- Left-click one of your units or hold **Alt** and press its **1–9**
+  label. **Alt+0** cycles through pages.
+- **Tab** and **Shift+Tab** select the nearest and farthest visible units
+  you own. **Ctrl+arrow** selects by direction relative to the camera.
+  Switching pins the new unit in the active window.
+- **H** toggles health bars for visible units.
 - **P** pins the unit or resumes following your selection. **Esc** or
   **F8** in a camera window closes that window.
 - Middle-click a visible building to inspect it. Drag with the left mouse

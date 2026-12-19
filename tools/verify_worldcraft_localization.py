@@ -23,8 +23,8 @@ def main():
     repo = Path(__file__).resolve().parents[1]
     root = repo / "mods/worldcraft"
     manifest = read_json(root / "manifest.json")
-    if manifest["strings"] != "strings.en.json" or manifest["version"] != "0.5.1":
-        raise ValueError("Expected the upstream catalog format and Worldcraft version 0.5.1")
+    if manifest["strings"] != "strings.en.json" or manifest["version"] != "0.5.2":
+        raise ValueError("Expected the upstream catalog format and Worldcraft version 0.5.2")
     catalogs = {lang: read_json(root / f"strings.{lang}.json") for lang in ("ru", "en")}
     ru, en = catalogs["ru"], catalogs["en"]
     if ru.keys() != en.keys():
@@ -71,7 +71,7 @@ def main():
         if filename not in identity or filename not in packaging:
             raise ValueError(f"Catalog missing from content identity or installer validation: {filename}")
     cmake = (repo / "CMakeLists.txt").read_text(encoding="utf-8-sig")
-    if "VERSION 0.5.1" not in cmake or 'manifest.at("version") != "0.5.1"' not in (
+    if "VERSION 0.5.2" not in cmake or 'manifest.at("version") != "0.5.2"' not in (
         repo / "src/core/Worldcraft.cpp"
     ).read_text(encoding="utf-8-sig"):
         raise ValueError("Engine, package and runtime versions differ")

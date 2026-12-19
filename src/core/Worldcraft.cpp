@@ -73,7 +73,7 @@ namespace Core::worldcraft
         throw std::runtime_error("unsupported Worldcraft language: " + language + "; expected en or ru");
       const auto manifest = read(root / "manifest.json");
       if (manifest.at("schema") != 1 || manifest.at("id") != "worldcraft" ||
-          manifest.at("version") != "0.5.1" || manifest.at("rules") != "rules.json" ||
+          manifest.at("version") != "0.5.2" || manifest.at("rules") != "rules.json" ||
           manifest.at("graphics") != "graphics.json" || manifest.at("strings") != "strings.en.json")
         throw std::runtime_error("unsupported worldcraft manifest");
       const auto allRules = read(root / "rules.json");
