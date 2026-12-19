@@ -1,0 +1,1031 @@
+﻿#include "UnitCamera.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "BuildingSprites.h"
+#include "verify/PovTour.h"
+#include "EntityRenderer.h"
+#include "Ground.h"
+#include "Messages.h"
+#include "TerrainRenderer.h"
+#include "Text.h"
+#include "core/FixedMath.h"
+#include "core/UnitControl.h"
+#include "ecs/components/Selectable.h"
+#include "core/IsometricMath.h"
+#include "ecs/components/PartOf.h"
+#include "ecs/BuildingGeometry.h"
+#include "ecs/Players.h"
+#include "ecs/Selection.h"
+#include "ecs/Walls.h"
+#include "ecs/components/Identity.h"
+#include "core/Rules.h"
+#include "ecs/Simulation.h"
+#include "ecs/Vision.h"
+#include "ecs/components/Building.h"
+#include "ecs/components/Doppelganger.h"
+#include "ecs/components/Gate.h"
+#include "ecs/components/Health.h"
+#include "ecs/components/Mortal.h"
+#include "ecs/components/Owner.h"
+#include "ecs/components/Sprite.h"
+#include "ecs/components/SpritePieces.h"
+#include "ecs/components/Transform.h"
+#include "hal/GraphicCache.h"
+#include "hal/Window.h"
+
+namespace Rendering
+{
+  namespace
+  {
+    namespace components = ECS::Components;
+
+    constexpr int width = PovProjection::width;
+    constexpr int height = PovProjection::height;
+    constexpr float focal = PovProjection::focal;
+    constexpr float pixelsPerTile = 64.0f;
+    constexpr float turn = 6.28318530718f;
+    constexpr float headingStep = turn / 256.0f;
+    constexpr int range = 22;
+    constexpr int framesPerSecond = 30;
+
+    Uint32 eventWindow(const SDL_Event& event)
+    {
+      switch (event.type)
+      {
+      case SDL_WINDOWEVENT: return event.window.windowID;
+      case SDL_KEYDOWN:
+      case SDL_KEYUP: return event.key.windowID;
+      case SDL_TEXTINPUT: return event.text.windowID;
+      case SDL_TEXTEDITING: return event.edit.windowID;
+      case SDL_MOUSEMOTION: return event.motion.windowID;
+      case SDL_MOUSEBUTTONDOWN:
+      case SDL_MOUSEBUTTONUP: return event.button.windowID;
+      case SDL_MOUSEWHEEL: return event.wheel.windowID;
+      case SDL_FINGERDOWN:
+      case SDL_FINGERUP:
+      case SDL_FINGERMOTION: return event.tfinger.windowID;
+      default: return 0;
+      }
+    }
+
+    bool canFollow(const entt::registry& registry, entt::entity unit)
+    {
+      return registry.valid(unit) &&
+        registry.all_of<components::Transform, components::Sprite, components::Owner, components::Health>(unit) &&
+        !registry.any_of<components::Building, components::Dying, components::Corpse>(unit) &&
+        registry.get<components::Owner>(unit).player_id == Core::LocalPlayer() &&
+        registry.get<components::Health>(unit).current_hp > 0;
+    }
+
+    SDL_FPoint position(const components::Transform& transform, float alpha)
+    {
+      const auto& prev = transform.previous_position;
+      const auto& now = transform.position;
+      return {prev.x.ToFloat() + (now.x.ToFloat() - prev.x.ToFloat()) * alpha,
+              prev.y.ToFloat() + (now.y.ToFloat() - prev.y.ToFloat()) * alpha};
+    }
+
+    // Хранит положение камеры относительно направления взгляда юнита.
+    struct Orbit
+    {
+      float m_offset = 0.0f;
+      float m_distance = 4.2f;
+      float m_elevation = 0.5105f;
+      bool m_overhead = false;
+      entt::entity m_focus = entt::null;
+    };
+
+    // Задаёт точку на экране и масштаб в пикселях на клетку.
+    struct Projection
+    {
+      SDL_FPoint m_point;
+      float m_scale;
+    };
+
+    // Проецирует местность и спрайты из координат карты в кадр наблюдения.
+    struct Camera : PovProjection
+    {
+      int m_heading = 0;
+      int m_terrainRange = range;
+
+      void place(SDL_FPoint at, float z, float yaw, const Orbit& orbit, const Physics::Grid& grid,
+                 const ECS::Vision::Map* vision)
+      {
+        // Нулевое направление игры (юг) совпадает с диагональю (+x, +y).
+        m_forward = {std::cos(yaw + turn / 8), std::sin(yaw + turn / 8)};
+        m_heading = static_cast<int>(std::lround(yaw / headingStep));
+        const bool inspect = orbit.m_focus != entt::null;
+        const float offset = inspect ? 0.0f : 0.195f;
+        const float maxAngle = turn * 0.25f + offset;
+        const float angle = orbit.m_overhead ? maxAngle : std::min(orbit.m_elevation, maxAngle);
+        const float lift = std::clamp((angle - 0.51f) / 1.06f, 0.0f, 1.0f);
+        const float radius = orbit.m_distance * ((inspect ? 1.68f : 1.146f) + (inspect ? 0.57f : 1.7f) * lift * lift);
+        const float distance = radius * std::cos(angle);
+        m_eye = {at.x - distance * m_forward.x, at.y - distance * m_forward.y};
+        float rise = radius * std::sin(angle);
+        // Приподнимаем камеру, если линия до спины юнита пересекла бы склон.
+        for (float fraction = 0.125f; fraction <= 1.0f; fraction += 0.125f)
+        {
+          const float x = at.x - distance * fraction * m_forward.x;
+          const float y = at.y - distance * fraction * m_forward.y;
+          const int tx = static_cast<int>(std::floor(x + 0.5f));
+          const int ty = static_cast<int>(std::floor(y + 0.5f));
+          if (!grid.InBounds(tx, ty) || !ECS::Vision::Explored(vision, Core::LocalPlayer(), tx, ty)) continue;
+          const float ground = Ground::HeightPx(grid, x, y) / pixelsPerTile;
+          rise = std::max(rise, (ground - z) / fraction + 0.65f);
+        }
+        m_z = z + rise;
+        // В зените диагональ кадра может быть длиннее обычной дальности обзора.
+        m_terrainRange = std::max(range, static_cast<int>(std::ceil(std::max(distance + 11, rise * 1.35f + 7))));
+        // Ступни юнита остаются чуть ниже центра при изменении дистанции.
+        const float pitch = std::min(turn * 0.25f, std::atan2(rise, distance) - offset);
+        m_sin = std::sin(pitch);
+        m_cos = std::cos(pitch);
+      }
+
+      constexpr uint8_t relativeHeading(uint8_t heading) const
+      {
+        return static_cast<uint8_t>(heading - m_heading + 128);
+      }
+
+      constexpr Projection project(float x, float y, float z) const
+      {
+        const float d = depth(x, y);
+        const float drop = m_z - z;
+        const float scale = focal / std::max(0.1f, distance(x, y, z));
+        return {{width * 0.5f + side(x, y) * scale,
+                 height * 0.5f + (drop * m_cos - d * m_sin) * scale}, scale};
+      }
+    };
+
+    // Описывает видимый участок земли или объект для сортировки по глубине.
+    struct Item
+    {
+      float m_depth;
+      float m_x;
+      float m_y;
+      entt::entity m_entity = entt::null;
+      int m_bias = 0;
+      entt::entity m_root = entt::null;
+      int m_dx = 0;
+      int m_dy = 0;
+      int m_structure = -1;
+    };
+
+    constexpr Uint8 distanceAlpha(float depth)
+    {
+      constexpr float fadeLength = 7.0f;
+      return static_cast<Uint8>(255 * std::clamp((range - depth) / fadeLength, 0.0f, 1.0f));
+    }
+
+    void drawSky(SDL_Renderer* renderer, const Camera& camera)
+    {
+      const SDL_Color blue{82, 136, 184, 255};
+      const SDL_Color mist{204, 220, 218, 255};
+      const SDL_Color dark{33, 45, 54, 255};
+      const float horizon = height * 0.5f - focal * camera.m_sin / std::max(0.3f, camera.m_cos);
+      const float top = std::min(0.0f, horizon - 160.0f);
+      const SDL_Vertex sky[] = {
+        {{0, top}, blue, {}}, {{width, top}, blue, {}},
+        {{0, horizon}, mist, {}}, {{width, horizon}, mist, {}},
+        {{0, horizon + 130}, dark, {}}, {{width, horizon + 130}, dark, {}}};
+      SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255);
+      SDL_RenderClear(renderer);
+      constexpr int indices[] = {0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4};
+      SDL_RenderGeometry(renderer, nullptr, sky, 6, indices, 12);
+    }
+
+    void drawTile(SDL_Renderer* renderer, const Camera& camera, const Physics::Grid& grid,
+                  const ECS::Vision::Map* vision, const Item& item)
+    {
+      const int x = static_cast<int>(item.m_x);
+      const int y = static_cast<int>(item.m_y);
+      const auto art = TerrainRenderer::GetTerrainTile(grid.GetTile(x, y).terrain, x, y);
+      if (!art.atlas) return;
+      int w = 0, h = 0;
+      if (SDL_QueryTexture(art.atlas, nullptr, nullptr, &w, &h) != 0) return;
+      const float light = ECS::Vision::Visible(vision, Core::LocalPlayer(), x, y) ? 1.0f : 0.43f;
+      // Берём ромб внутри кадра с отступом от прозрачной каймы.
+      const float u = art.src.x + art.src.w * 0.5f;
+      const float v = art.src.y + art.src.h * 0.5f;
+      const float du = art.src.w * 0.5f - 2.0f;
+      const float dv = art.src.h * 0.5f - 1.5f;
+      auto corner = [&](int dx, int dy)
+      {
+        const float z = Ground::CornerLevel(grid, x + dx, y + dy) * Ground::kLevelPx / pixelsPerTile;
+        const auto p = camera.project(item.m_x + dx - 0.5f, item.m_y + dy - 0.5f, z);
+        const float shade = 0.94f + Ground::Light(grid, x + dx, y + dy) * 0.32f;
+        const auto c = static_cast<Uint8>(255 * light * std::clamp(shade, 0.0f, 1.0f));
+        const auto opacity = distanceAlpha(camera.depth(item.m_x + dx - 0.5f, item.m_y + dy - 0.5f)
+                                           - (camera.m_terrainRange - range));
+        return SDL_Vertex{p.m_point, {c, c, c, opacity},
+                          {(u + (dx - dy) * du) / w, (v + (dx + dy - 1) * dv) / h}};
+      };
+      const SDL_Vertex tile[] = {corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)};
+      constexpr int indices[] = {0, 1, 2, 0, 2, 3};
+      SDL_RenderGeometry(renderer, art.atlas, tile, 4, indices, 6);
+    }
+
+    bool farther(const Item& a, const Item& b)
+    {
+      if (a.m_depth != b.m_depth) return a.m_depth > b.m_depth;
+      if (a.m_root != b.m_root) return a.m_root < b.m_root;
+      if (a.m_dy != b.m_dy) return a.m_dy < b.m_dy;
+      if (a.m_bias != b.m_bias) return a.m_bias < b.m_bias;
+      return a.m_entity < b.m_entity;
+    }
+
+    void drawTerrain(SDL_Renderer* renderer, const Camera& camera, const Physics::Grid& grid,
+                     const ECS::Vision::Map* vision, std::vector<Item>& items)
+    {
+      items.clear();
+      const int cx = static_cast<int>(std::round(camera.m_eye.x));
+      const int cy = static_cast<int>(std::round(camera.m_eye.y));
+      for (int y = std::max(0, cy - camera.m_terrainRange); y <= std::min(grid.GetHeight() - 1, cy + camera.m_terrainRange); ++y)
+      {
+        for (int x = std::max(0, cx - camera.m_terrainRange); x <= std::min(grid.GetWidth() - 1, cx + camera.m_terrainRange); ++x)
+        {
+          const float d = camera.depth(x, y);
+          if (d > camera.m_terrainRange || !ECS::Vision::Explored(vision, Core::LocalPlayer(), x, y)) continue;
+          const float drop = camera.m_z - Ground::HeightPx(grid, x, y) / pixelsPerTile;
+          const float dist = d * camera.m_cos + drop * camera.m_sin;
+          if (dist < 0.1f || std::abs(camera.side(x, y)) > dist + 2.0f ||
+              std::abs(drop * camera.m_cos - d * camera.m_sin) > dist * 0.56f + 2.0f) continue;
+
+          items.push_back({d, static_cast<float>(x), static_cast<float>(y)});
+        }
+      }
+      std::sort(items.begin(), items.end(), farther);
+      for (const auto& item : items) drawTile(renderer, camera, grid, vision, item);
+    }
+
+    using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
+
+    // Слой общего спрайта с координатами относительно его точки привязки.
+    struct Layer
+    {
+      uint32_t m_id;
+      const HAL::GraphicAtlas* m_atlas;
+      int m_frame;
+      SDL_Rect m_rect;
+      bool m_isMirrored;
+    };
+
+    // Собирает части постройки или корабля в один спрайт в исходном масштабе.
+    struct Billboard
+    {
+      std::vector<Layer> m_layers;
+      Texture m_canvas{nullptr, SDL_DestroyTexture};
+      int m_width = 0;
+      int m_height = 0;
+
+      void add(const components::Sprite& sprite, const components::SpritePiece& piece,
+               int direction)
+      {
+        if (piece.slp_id < 0) return;
+        const auto id = static_cast<uint32_t>(piece.slp_id);
+        const auto* atlas = HAL::GraphicCache::Get().GetAtlas(id);
+        if (!atlas) return;
+        int frame = sprite.slp_frame;
+        bool isMirrored = sprite.flip_h;
+        if (direction >= 0)
+        {
+          const int angles = std::max(1, piece.angles);
+          const int count = std::max(1, piece.frames_per_angle);
+          int facet = Core::FixedMath::Facet(static_cast<uint8_t>(direction), angles);
+          isMirrored = facet > angles / 2;
+          if (isMirrored) facet = angles - facet;
+          const int stored = static_cast<int>(atlas->frames.size()) / count;
+          if (stored > 0) facet = std::min(facet, stored - 1);
+          frame = facet * count + sprite.current_frame % count;
+        }
+        if (frame < 0 || static_cast<std::size_t>(frame) >= atlas->frames.size()) return;
+        const auto& image = atlas->frames[frame];
+        const auto& rect = image.rect;
+        if (rect.w <= 0 || rect.h <= 0) return;
+        const int ax = isMirrored ? rect.w - image.hotspot_x : image.hotspot_x;
+        m_layers.push_back({id, atlas, frame,
+          {piece.offset_x - ax, piece.offset_y - image.hotspot_y, rect.w, rect.h}, isMirrored});
+      }
+
+      bool compose(SDL_Renderer* renderer, int player, const SDL_Rect& bounds)
+      {
+        if (bounds.w > m_width || bounds.h > m_height)
+        {
+          const int w = std::max(bounds.w, m_width);
+          const int h = std::max(bounds.h, m_height);
+          Texture canvas{SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h),
+                         SDL_DestroyTexture};
+          if (!canvas || SDL_SetTextureBlendMode(canvas.get(), SDL_BLENDMODE_BLEND) != 0) return false;
+          m_canvas = std::move(canvas);
+          m_width = w;
+          m_height = h;
+        }
+        auto* previous = SDL_GetRenderTarget(renderer);
+        if (SDL_SetRenderTarget(renderer, m_canvas.get()) != 0) return false;
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
+        bool isOk = SDL_RenderClear(renderer) == 0;
+        for (const auto& layer : m_layers)
+        {
+          const auto art = HAL::GraphicCache::Get().Art(layer.m_id, player);
+          const auto& rect = layer.m_atlas->frames[layer.m_frame].rect;
+          auto* page = art.PageOf(rect);
+          if (!page) continue;
+          const auto src = art.On(rect);
+          auto dst = layer.m_rect;
+          dst.x -= bounds.x;
+          dst.y -= bounds.y;
+          if (SDL_RenderCopyEx(renderer, page, &src, &dst, 0, nullptr,
+                               layer.m_isMirrored ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE) != 0)
+          {
+            isOk = false;
+            break;
+          }
+        }
+        return SDL_SetRenderTarget(renderer, previous) == 0 && isOk;
+      }
+
+      // Прицел попадает только в непрозрачные пиксели. Пустоты между слоями пропускают его.
+      bool covers(int x, int y) const
+      {
+        for (const auto& layer : m_layers)
+        {
+          const auto& r = layer.m_rect;
+          const int px = x - r.x;
+          if (layer.m_atlas->Covers(layer.m_frame, layer.m_isMirrored ? r.w - 1 - px : px, y - r.y))
+            return true;
+        }
+        return false;
+      }
+
+      bool draw(SDL_Renderer* renderer, const Projection& anchor, const Item& item, int player,
+                bool isFogged, bool isForeground, entt::entity& hit)
+      {
+        if (m_layers.empty()) return true;
+        SDL_Rect bounds = m_layers.front().m_rect;
+        for (const auto& layer : m_layers) SDL_UnionRect(&bounds, &layer.m_rect, &bounds);
+        const float scale = anchor.m_scale / pixelsPerTile;
+        const SDL_FRect dest{anchor.m_point.x + bounds.x * scale, anchor.m_point.y + bounds.y * scale,
+                             bounds.w * scale, bounds.h * scale};
+        if (dest.x >= width || dest.y >= height || dest.x + dest.w <= 0 || dest.y + dest.h <= 0) return true;
+        SDL_Texture* texture = nullptr;
+        SDL_Rect src{0, 0, bounds.w, bounds.h};
+        SDL_RendererFlip flip = SDL_FLIP_NONE;
+        if (m_layers.size() > 1)
+        {
+          if (!compose(renderer, player, bounds)) return false;
+          texture = m_canvas.get();
+        }
+        else
+        {
+          const auto& layer = m_layers.front();
+          const auto art = HAL::GraphicCache::Get().Art(layer.m_id, player);
+          const auto& rect = layer.m_atlas->frames[layer.m_frame].rect;
+          texture = art.PageOf(rect);
+          if (!texture) return true;
+          src = art.On(rect);
+          if (layer.m_isMirrored) flip = SDL_FLIP_HORIZONTAL;
+        }
+        const bool isBlocking = isForeground && dest.x < width / 2 + 50 && dest.x + dest.w > width / 2 - 50 &&
+                                dest.y < height * 0.8f && dest.y + dest.h > height * 0.4f;
+        const Uint8 opacity = isBlocking ? 64 : distanceAlpha(item.m_depth);
+
+        if (opacity < 255) SDL_SetTextureAlphaMod(texture, opacity);
+        if (isFogged) SDL_SetTextureColorMod(texture, 112, 119, 125);
+        const int status = SDL_RenderCopyExF(renderer, texture, &src, &dest, 0.0, nullptr, flip);
+        if (isFogged) SDL_SetTextureColorMod(texture, 255, 255, 255);
+        if (opacity < 255) SDL_SetTextureAlphaMod(texture, 255);
+        if (!isForeground && !isFogged && opacity > 0 &&
+            covers(static_cast<int>(std::floor((width / 2 - anchor.m_point.x) / scale)),
+                   static_cast<int>(std::floor((height / 2 - anchor.m_point.y) / scale))))
+          hit = item.m_root;
+        return status == 0;
+      }
+    };
+
+    void drawShadow(SDL_Renderer* renderer, const Projection& ground)
+    {
+      constexpr int sides = 24;
+      SDL_Vertex vertices[sides + 1];
+      int indices[sides * 3];
+      vertices[sides] = {ground.m_point, {13, 18, 23, 155}, {}};
+      for (int i = 0; i < sides; ++i)
+      {
+        const float angle = i * turn / sides;
+        const float r = ground.m_scale * 0.42f;
+        vertices[i] = {{ground.m_point.x + r * std::cos(angle),
+                        ground.m_point.y + r * 0.42f * std::sin(angle)}, {13, 18, 23, 0}, {}};
+        indices[3 * i] = sides;
+        indices[3 * i + 1] = i;
+        indices[3 * i + 2] = (i + 1) % sides;
+      }
+      SDL_RenderGeometry(renderer, nullptr, vertices, sides + 1, indices, sides * 3);
+    }
+
+    // Параметры одного кадра. Объекты игры читаются и за пределами основного экрана.
+    struct Scene
+    {
+      const entt::registry& m_registry;
+      const Physics::Grid& m_grid;
+      const Camera& m_camera;
+      entt::entity m_unit;
+      float m_alpha;
+      bool m_anchorBuildings;
+      BuildingSprites& m_buildings;
+      SDL_Point m_pick;
+      entt::entity& m_picked;
+      entt::entity m_focus;
+      float m_focusDepth;
+      Verify::PovTour& m_tour;
+      Uint64 m_animationMs;
+
+      bool drawBuilding(SDL_Renderer* renderer, const Item& item, int player, float ground, const Projection& anchor,
+                        bool isFogged, bool isForeground, entt::entity& hit) const
+      {
+        const auto team = HAL::GraphicCache::Get().GetPlayerColor(player);
+        const auto* building = isFogged ? nullptr : m_registry.try_get<components::Building>(item.m_root);
+        const auto* gate = isFogged ? nullptr : m_registry.try_get<components::Gate>(item.m_root);
+        const auto* sprite = m_registry.try_get<components::Sprite>(item.m_entity);
+        const int piece = ECS::Walls::IsWall(item.m_structure) && sprite ?
+                          std::clamp<int>(sprite->heading / 32, 0, 4) : 0;
+        const bool blocks = isForeground && std::abs(m_camera.side(item.m_x, item.m_y)) <
+                            0.52f * ECS::Buildings::FootprintTiles(item.m_structure) + 0.35f;
+        const Uint8 opacity = item.m_root == m_focus ? 255 : blocks ? 64 : distanceAlpha(item.m_depth);
+        const int artId = building ? ECS::Players::ArtOf(m_registry, player, item.m_structure) : item.m_structure;
+        const bool site = building && building->state == components::BuildingState::UnderConstruction;
+        const BuildingPose pose{artId, piece, item.m_x, item.m_y, ground, {team.r, team.g, team.b, 255},
+                                opacity, isFogged, site, gate && gate->open, m_animationMs};
+        if (!m_buildings.draw(renderer, m_camera, pose)) return false;
+        if (opacity == 0) return true;
+        if (item.m_root == m_focus && m_tour.active()) m_tour.drawn(artId);
+        if (m_buildings.covers(m_pick.x, m_pick.y)) m_picked = isFogged ? entt::null : item.m_root;
+        if (!isForeground && m_buildings.covers(width / 2, height / 2)) hit = isFogged ? entt::null : item.m_root;
+
+        UnitOverlay overlay;
+        if (isFogged || !overlay.resolve(m_registry, item.m_root, m_alpha)) return true;
+        int index = 0;
+        const float scale = anchor.m_scale / pixelsPerTile;
+        bool ok = true;
+        overlay.forEachFrame(SDL_GetTicks(), [&](uint32_t id, int frame, int ox, int)
+        {
+          const auto& pic = HAL::GraphicCache::Get().GetAtlas(id)->frames[frame];
+          const auto art = HAL::GraphicCache::Get().Art(id, player);
+          auto* page = art.PageOf(pic.rect);
+          if (!page) return;
+          const auto src = art.On(pic.rect);
+          const auto p = m_buildings.attachment(index++);
+          const SDL_FRect dest{p.x + (ox * 0.18f - pic.hotspot_x) * scale, p.y - pic.hotspot_y * scale,
+                              pic.rect.w * scale, pic.rect.h * scale};
+          if (opacity < 255) SDL_SetTextureAlphaMod(page, opacity);
+          if (SDL_RenderCopyF(renderer, page, &src, &dest) != 0) ok = false;
+          if (opacity < 255) SDL_SetTextureAlphaMod(page, 255);
+        });
+        return ok;
+      }
+
+      bool drawObjects(SDL_Renderer* renderer, std::vector<Item>& items, Billboard& object,
+                       entt::entity& hit) const
+      {
+        items.clear();
+        const auto player = Core::LocalPlayer();
+        // Для 3D важна сама постройка. У некоторых стен нет базового слоя в наборе SLP цивилизации.
+        const auto view = m_registry.view<const components::Transform>();
+        view.each([&](entt::entity entity, const auto& transform)
+        {
+          const auto* sprite = m_registry.try_get<components::Sprite>(entity);
+          if (sprite && sprite->is_shadow) return;
+          if (!sprite && (!m_anchorBuildings || !m_registry.all_of<components::Identity>(entity) ||
+              m_registry.any_of<components::Dying, components::Corpse>(entity))) return;
+          const auto at = position(transform, m_alpha);
+          if (std::abs(at.x - m_camera.m_eye.x) > range + 4 ||
+              std::abs(at.y - m_camera.m_eye.y) > range + 4) return;
+          if (!ECS::Vision::Shows(m_registry, player, entity)) return;
+          entt::entity root = entity;
+          auto origin = at;
+          const auto* memory = m_registry.try_get<components::Doppelganger>(entity);
+          if (memory)
+          {
+            root = memory->source;
+            origin = {memory->origin.x.ToFloat(), memory->origin.y.ToFloat()};
+          }
+          else if (const auto* part = m_registry.try_get<components::PartOf>(entity))
+          {
+            root = part->building;
+            if (!m_registry.valid(root) || !m_registry.all_of<components::Transform>(root)) return;
+            origin = position(m_registry.get<components::Transform>(root), m_alpha);
+          }
+          const auto* identity = memory ? nullptr : m_registry.try_get<components::Identity>(root);
+          const int id = memory ? memory->unit_id : identity ? identity->unit_id : -1;
+          const auto* rules = id < 0 ? nullptr : Core::Rules::Unit(id);
+          const bool isBuilding = rules && Core::Rules::IsBuilding(*rules);
+          if (!sprite && (!isBuilding || rules->stack_unit >= 0 || rules->cls == 11 ||
+              rules->cls == 51 || rules->cls == 54 || (rules->head_unit >= 0 && !rules->annex_count))) return;
+          if (sprite && !isBuilding && !memory && entity != m_unit && EntityRenderer::OnGround(sprite->slp_id)) return;
+          float ox = 0, oy = 0;
+          if (isBuilding && !memory) EntityRenderer::ArtOffset(m_registry, root, ox, oy);
+          const float x = origin.x + ox, y = origin.y + oy;
+          const float depth = m_camera.depth(x, y);
+          const float dist = m_camera.distance(x, y, Ground::HeightPx(m_grid, x, y) / pixelsPerTile);
+          if (dist < 0.45f || depth > range || std::abs(m_camera.side(x, y)) > dist + 4.0f) return;
+
+          // Смещения в исходной изометрии нужны только для плоского варианта.
+          const float dx = at.x - origin.x, dy = at.y - origin.y;
+          const int px = static_cast<int>(std::lround((dx - dy) * Core::IsometricMath::TILE_WIDTH / 2));
+          const int py = static_cast<int>(std::lround((dx + dy) * Core::IsometricMath::TILE_HEIGHT / 2));
+          items.push_back({depth, x, y, entity, sprite ? sprite->sort_bias : 0, root, px, py, isBuilding ? id : -1});
+        });
+        std::sort(items.begin(), items.end(), farther);
+        const auto at = position(m_registry.get<components::Transform>(m_unit), m_alpha);
+        const float subjectDepth = m_camera.depth(at.x, at.y);
+        for (std::size_t i = 0; i < items.size();)
+        {
+          const auto& item = items[i];
+          const auto entity = item.m_entity;
+          const float ground = Ground::HeightPx(m_grid, item.m_x, item.m_y) / pixelsPerTile;
+          if (entity == m_unit) drawShadow(renderer, m_camera.project(item.m_x, item.m_y, ground));
+          const auto* sprite = m_registry.try_get<components::Sprite>(entity);
+          const auto projected = m_camera.project(item.m_x, item.m_y, ground + (sprite ? sprite->lift_px / pixelsPerTile : 0));
+          const auto* memory = m_registry.try_get<components::Doppelganger>(entity);
+          const auto* owner = m_registry.try_get<components::Owner>(memory ? entity : item.m_root);
+          const int colour = owner ? owner->player_id : (memory && memory->colour ? memory->colour : 1);
+          const auto& pos = m_registry.get<components::Transform>(item.m_entity).position;
+          const bool isFogged = memory || !ECS::Vision::Visible(m_registry, player, Physics::TileOf(pos.x),
+                                                               Physics::TileOf(pos.y));
+          const int structure = item.m_structure;
+          const bool foreground = m_camera.m_cos > 0.35f && (m_focus == entt::null ? item.m_depth < subjectDepth :
+                                  item.m_root != m_focus && item.m_depth < m_focusDepth);
+          if (m_anchorBuildings && structure >= 0)
+          {
+            do ++i; while (i < items.size() && items[i].m_root == item.m_root);
+            if (!drawBuilding(renderer, item, colour, ground, projected, isFogged, foreground, hit)) return false;
+            continue;
+          }
+          object.m_layers.clear();
+          do
+          {
+            const auto& part = items[i++];
+            const auto& layer = m_registry.get<components::Sprite>(part.m_entity);
+            const int facing = structure >= 0 ? layer.heading : m_camera.relativeHeading(layer.heading);
+            if (const auto* parts = m_registry.try_get<components::SpritePieces>(part.m_entity))
+            {
+              for (int p = 0; p < parts->count; ++p)
+              {
+                auto piece = parts->piece[p];
+                piece.offset_x += part.m_dx;
+                piece.offset_y += part.m_dy;
+                object.add(layer, piece, facing);
+              }
+            }
+            else
+            {
+              object.add(layer, {layer.slp_id, layer.frames_per_angle, layer.angles, part.m_dx, part.m_dy},
+                         layer.is_file_sprite ? facing : -1);
+            }
+          }
+          while (i < items.size() && items[i].m_root == item.m_root);
+
+          UnitOverlay overlay;
+          if (!isFogged && overlay.resolve(m_registry, item.m_root, m_alpha))
+          {
+            const float dx = overlay.m_x - item.m_x, dy = overlay.m_y - item.m_y;
+            const int px = static_cast<int>(std::lround((dx - dy) * Core::IsometricMath::TILE_WIDTH / 2));
+            const int py = static_cast<int>(std::lround((dx + dy) * Core::IsometricMath::TILE_HEIGHT / 2));
+            overlay.forEachFrame(SDL_GetTicks(), [&](uint32_t id, int frame, int ox, int oy)
+            {
+              const auto* atlas = HAL::GraphicCache::Get().GetAtlas(id);
+              const auto& pic = atlas->frames[frame];
+              object.m_layers.push_back({id, atlas, frame,
+                {px + ox - pic.hotspot_x, py + oy - pic.hotspot_y, pic.rect.w, pic.rect.h}, false});
+            });
+          }
+
+          entt::entity skip = entt::null;
+          if (!object.draw(renderer, projected, item, colour, isFogged, foreground,
+                           item.m_root == m_unit ? skip : hit)) return false;
+        }
+        return true;
+      }
+    };
+  }
+
+  // Владеет только ресурсами дополнительного окна и хранит настройки наблюдения.
+  struct UnitCamera::View
+  {
+    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> m_window{nullptr, SDL_DestroyWindow};
+    Core::UnitControl m_control;
+    bool m_isReady = false;
+    std::vector<Item> m_items;
+    Billboard m_object;
+    BuildingSprites m_buildings;
+    Verify::PovTour m_tour;
+    entt::entity m_lastFocus = entt::null;
+    SDL_Point m_pick{-1, -1};
+    entt::entity m_hit = entt::null;
+    Orbit m_orbit;
+    entt::entity m_unit = entt::null;
+    bool m_isPinned = false;
+    bool m_anchorBuildings = true;
+    float m_yaw = 0.0f;
+    Uint64 m_lastDraw = 0;
+
+    bool render(SDL_Renderer* renderer, const ECS::Simulation& simulation, float alpha, float dt, bool isRussian)
+    {
+      const auto& registry = simulation.GetRegistry();
+      if (m_isPinned && !canFollow(registry, m_unit)) m_isPinned = false;
+      const auto selected = m_isPinned ? m_unit : ECS::Selection::Commanded(registry, Core::LocalPlayer());
+      if (!canFollow(registry, selected))
+      {
+        m_unit = entt::null;
+        m_isReady = false;
+        SDL_SetRenderDrawColor(renderer, 27, 40, 51, 255);
+        SDL_RenderClear(renderer);
+        const std::string_view hint = isRussian ? "Выберите своего юнита в игре" : "Select your unit in the game";
+        Text::Draw(renderer, Text::kGeorgia11B, (width - Text::Width(Text::kGeorgia11B, hint)) / 2,
+                   height / 2 - 10, hint, {238, 224, 186, 255});
+        m_hit = entt::null;
+        return true;
+      }
+
+      const auto& sprite = registry.get<components::Sprite>(selected);
+      const float desired = sprite.heading * headingStep;
+      if (!m_isReady || m_unit != selected)
+      {
+        m_isReady = true;
+        m_unit = selected;
+        m_yaw = desired;
+        m_orbit.m_offset = 0.0f;
+        m_orbit.m_focus = entt::null;
+        m_pick = {-1, -1};
+      }
+      // Кратчайший поворот, в том числе через границу 255/0.
+      // Во время движения вбок или назад камера не должна разворачивать саму систему управления.
+      if (!m_control.isMoving() && m_orbit.m_focus == entt::null)
+        m_yaw = std::remainder(m_yaw + std::remainder(desired - m_yaw, turn) * (1 - std::exp(-8 * dt)), turn);
+      const auto& grid = Ground::SeenGrid(simulation);
+      auto& focus = m_orbit.m_focus;
+      if (focus != entt::null && (m_control.isMoving() || !registry.valid(focus) ||
+          !registry.all_of<components::Transform>(focus) || !ECS::Vision::Shows(registry, Core::LocalPlayer(), focus)))
+        focus = entt::null;
+      if (m_tour.active())
+      {
+        focus = m_tour.target(registry);
+        m_orbit.m_offset = std::fmod(m_tour.angle(), 360.0f) * turn / 360.0f - m_yaw;
+        m_orbit.m_overhead = m_tour.video() ? m_tour.rise() == 1 : m_tour.angle() == 360;
+      }
+      const auto subject = focus == entt::null ? selected : focus;
+      auto at = position(registry.get<components::Transform>(subject), alpha);
+      float lift = sprite.lift_px / pixelsPerTile;
+      if (focus != entt::null)
+      {
+        float ox, oy;
+        EntityRenderer::ArtOffset(registry, focus, ox, oy);
+        at.x += ox;
+        at.y += oy;
+        if (const auto* identity = registry.try_get<components::Identity>(focus))
+        {
+          const auto* owner = registry.try_get<components::Owner>(focus);
+          const int art = owner ? ECS::Players::ArtOf(registry, owner->player_id, identity->unit_id) : identity->unit_id;
+          const auto dims = m_buildings.dimensions(art);
+          lift = dims.y * 0.46f;
+          if (focus != m_lastFocus)
+            m_orbit.m_distance = std::clamp(1.16f * dims.x + 0.72f * dims.y, 2.5f, 9.8f);
+        }
+      }
+      if (m_tour.video())
+      {
+        m_orbit.m_elevation = 0.34f + (turn * 0.25f - 0.34f) * m_tour.rise();
+        m_orbit.m_distance = 4.15f - 1.0f * m_tour.rise();
+      }
+      m_lastFocus = focus;
+      const float z = Ground::HeightPx(grid, at.x, at.y) / pixelsPerTile + lift;
+      Camera camera;
+      const auto* vision = ECS::Vision::MapOf(registry);
+      camera.place(at, z, m_yaw + m_orbit.m_offset, m_orbit, grid, vision);
+      drawSky(renderer, camera);
+      drawTerrain(renderer, camera, grid, vision, m_items);
+      entt::entity picked = entt::null;
+      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, m_buildings,
+                        m_pick, picked, focus, camera.depth(at.x, at.y), m_tour, m_tour.animationMs(m_lastDraw)};
+      m_hit = entt::null;
+      if (!scene.drawObjects(renderer, m_items, m_object, m_hit)) return false;
+      if (m_pick.x >= 0)
+      {
+        focus = picked;
+        m_pick = {-1, -1};
+      }
+      const char* mode = m_isPinned ? (isRussian ? "Закреплено" : "Pinned") :
+                                      (isRussian ? "По выделению" : "Selection");
+      std::string caption;
+      if (m_tour.video())
+      {
+        caption = (isRussian ? "Мельница № " : "Mill #") + std::to_string(m_tour.id());
+        mode = caption.c_str();
+      }
+      Text::DrawOutlined(renderer, Text::kGeorgia9B, 12, 10, mode, {255, 225, 152, 255}, {25, 24, 22, 255});
+      const char* buildings = m_anchorBuildings ? (isRussian ? "B  Объёмные здания" : "B  360 buildings") :
+                                                 (isRussian ? "B  Плоские спрайты" : "B  Flat sprites");
+      const char* mouse = focus != entt::null ? (isRussian ? "ЛКМ  Обход     ПКМ  К юниту" : "Drag to orbit     RMB  Return") :
+                          (isRussian ? "СКМ  Осмотреть здание" : "MMB  Inspect building");
+      const char* top = m_orbit.m_overhead ? (isRussian ? "T  Вернуть наклон" : "T  Restore tilt") :
+                                            (isRussian ? "T  Вид сверху" : "T  Top view");
+      if (m_anchorBuildings || focus != entt::null)
+        Text::DrawOutlined(renderer, Text::kGeorgia9B, 12, height - 26, mouse, {255, 225, 152, 255}, {25, 24, 22, 255});
+      Text::DrawOutlined(renderer, Text::kGeorgia9B, width - 12 - Text::Width(Text::kGeorgia9B, top),
+                         height - 26, top, {255, 225, 152, 255}, {25, 24, 22, 255});
+      Text::DrawOutlined(renderer, Text::kGeorgia9B, width - 12 - Text::Width(Text::kGeorgia9B, buildings),
+                         10, buildings, {255, 225, 152, 255}, {25, 24, 22, 255});
+      const auto* hint = Core::UnitControl::hint(registry, selected, m_hit, isRussian);
+      const int cx = width / 2, cy = height / 2;
+      const SDL_Color colour = hint ? SDL_Color{255, 216, 80, 255} : SDL_Color{247, 247, 235, 255};
+      for (int d : {-1, 1})
+      {
+        SDL_SetRenderDrawColor(renderer, 24, 26, 29, 255);
+        SDL_RenderDrawLine(renderer, cx + 3 * d, cy + 1, cx + 10 * d, cy + 1);
+        SDL_RenderDrawLine(renderer, cx + 1, cy + 3 * d, cx + 1, cy + 10 * d);
+        SDL_SetRenderDrawColor(renderer, colour.r, colour.g, colour.b, 255);
+        SDL_RenderDrawLine(renderer, cx + 3 * d, cy, cx + 10 * d, cy);
+        SDL_RenderDrawLine(renderer, cx, cy + 3 * d, cx, cy + 10 * d);
+      }
+      if (hint) Text::DrawOutlined(renderer, Text::kGeorgia10B, cx - Text::Width(Text::kGeorgia10B, hint) / 2,
+                                   cy + 16, hint, colour, {22, 18, 12, 255});
+      return true;
+    }
+
+    bool present(SDL_Surface* pixels) const
+    {
+      auto* surface = SDL_GetWindowSurface(m_window.get());
+      if (!surface) return false;
+      const float scale = std::min(static_cast<float>(surface->w) / width, static_cast<float>(surface->h) / height);
+      const int w = static_cast<int>(std::round(width * scale));
+      const int h = static_cast<int>(std::round(height * scale));
+      SDL_Rect dest{(surface->w - w) / 2, (surface->h - h) / 2, w, h};
+      return SDL_FillRect(surface, nullptr, 0) == 0 &&
+        SDL_BlitScaled(pixels, nullptr, surface, &dest) == 0 &&
+        SDL_UpdateWindowSurface(m_window.get()) == 0;
+    }
+  };
+
+  UnitCamera::UnitCamera(HAL::Window& mainWindow, bool isRussian)
+    : m_mainWindow(mainWindow), m_isRussian(isRussian)
+  {
+  }
+
+  UnitCamera::~UnitCamera()
+  {
+    close();
+  }
+
+  void UnitCamera::close()
+  {
+    while (!m_views.empty()) remove(*m_views.back());
+  }
+
+  void UnitCamera::remove(View& view)
+  {
+    if (SDL_GetMouseFocus() == view.m_window.get()) SDL_ShowCursor(SDL_DISABLE);
+    view.m_control.release();
+    const auto it = std::find_if(m_views.begin(), m_views.end(), [&](const auto& v) { return v.get() == &view; });
+    if (it != m_views.end()) m_views.erase(it);
+  }
+
+  void UnitCamera::reportError(const char* operation)
+  {
+    SDL_LogError(SDL_LOG_CATEGORY_RENDER, "[UnitCamera] %s: %s", operation, SDL_GetError());
+    Messages::Post(m_isRussian ? "Ошибка камеры юнита. Подробности в журнале." :
+                                 "Unit camera failed. See the log for details.");
+  }
+
+  void UnitCamera::followSelection()
+  {
+    open(entt::null);
+  }
+
+  void UnitCamera::openSelection(const entt::registry& registry)
+  {
+    const auto selection = registry.view<const components::Selectable>();
+    bool hasUnits = false;
+    for (auto entity : selection)
+    {
+      if (!selection.get<const components::Selectable>(entity).is_selected || !canFollow(registry, entity)) continue;
+      hasUnits = true;
+      const auto it = std::find_if(m_views.begin(), m_views.end(), [entity](const auto& v)
+      {
+        return v->m_unit == entity;
+      });
+      if (it == m_views.end()) open(entity);
+      else
+      {
+        auto& view = **it;
+        view.m_isPinned = true;
+        SDL_RestoreWindow(view.m_window.get());
+        SDL_RaiseWindow(view.m_window.get());
+      }
+    }
+    if (!hasUnits) Messages::Post(m_isRussian ? "Выберите своих юнитов" : "Select your units");
+  }
+
+  void UnitCamera::open(entt::entity unit)
+  {
+    auto view = std::make_unique<View>();
+    view->m_isPinned = unit != entt::null;
+    view->m_unit = unit;
+    const auto* title = m_isRussian ?
+      "OpenAoK  |  WASD / стрелки   E — действие   Пробел — стоп   P — закрепить" :
+      "OpenAoK  |  WASD / arrows   E to act   Space to stop   P to pin";
+    SDL_Rect area{};
+    const int display = SDL_GetWindowDisplayIndex(m_mainWindow.GetSDLWindow());
+    if (display < 0) return reportError("SDL_GetWindowDisplayIndex");
+    if (SDL_GetDisplayUsableBounds(display, &area) != 0) return reportError("SDL_GetDisplayUsableBounds");
+    const int initialWidth = std::clamp((area.w - 48) / 3, width / 2, width);
+    const int initialHeight = initialWidth * height / width;
+    const int rows = std::max(1, area.h / (initialHeight + 46));
+    const int columns = std::max(1, area.w / (initialWidth + 12));
+    const auto index = static_cast<int>(m_views.size());
+    const int x = area.x + area.w - initialWidth - 12 - (index / rows % columns) * (initialWidth + 12);
+    const int y = area.y + 36 + (index % rows) * (initialHeight + 46);
+    view->m_window.reset(SDL_CreateWindow(title, x, y, initialWidth, initialHeight,
+                                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+    if (!view->m_window) return reportError("SDL_CreateWindow");
+    SDL_SetWindowMinimumSize(view->m_window.get(), width / 2, height / 2);
+    SDL_ShowWindow(view->m_window.get());
+    m_views.push_back(std::move(view));
+  }
+
+  bool UnitCamera::handleEvent(const SDL_Event& event, const ECS::Simulation& simulation, bool allowToggle)
+  {
+    const auto id = eventWindow(event);
+    if (id == 0) return false;
+    const bool isMain = id == SDL_GetWindowID(m_mainWindow.GetSDLWindow());
+    const auto it = std::find_if(m_views.begin(), m_views.end(), [id](const auto& v)
+    {
+      return SDL_GetWindowID(v->m_window.get()) == id;
+    });
+    if (!isMain && it == m_views.end()) return true;
+    if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F8 &&
+        (event.key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) == 0 && (!isMain || allowToggle))
+    {
+      if (event.key.repeat) return true;
+      if (event.key.keysym.mod & KMOD_SHIFT)
+      {
+        if (allowToggle) openSelection(simulation.GetRegistry());
+      }
+      else if (!isMain) remove(**it);
+      else
+      {
+        const auto single = std::find_if(m_views.begin(), m_views.end(), [](const auto& v)
+        {
+          return !v->m_isPinned;
+        });
+        if (single != m_views.end()) remove(**single);
+        else followSelection();
+      }
+      return true;
+    }
+    if (isMain) return false;
+    auto& view = **it;
+    if (event.type == SDL_WINDOWEVENT)
+    {
+      switch (event.window.event)
+      {
+      case SDL_WINDOWEVENT_CLOSE: remove(view); break;
+      case SDL_WINDOWEVENT_ENTER: SDL_ShowCursor(SDL_ENABLE); break;
+      case SDL_WINDOWEVENT_LEAVE: SDL_ShowCursor(SDL_DISABLE); break;
+      case SDL_WINDOWEVENT_FOCUS_LOST:
+      case SDL_WINDOWEVENT_MINIMIZED: view.m_control.release(); break;
+      default: break;
+      }
+    }
+    else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP)
+    {
+      if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) remove(view);
+      else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_P &&
+               view.m_unit != entt::null)
+        view.m_isPinned = !view.m_isPinned;
+      else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_B)
+        view.m_anchorBuildings = !view.m_anchorBuildings;
+      else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_T)
+        view.m_orbit.m_overhead = !view.m_orbit.m_overhead;
+      else if (allowToggle && view.m_isReady) view.m_control.key(event.key);
+    }
+    else if (event.type == SDL_MOUSEWHEEL)
+    {
+      const float wheel = static_cast<float>(event.wheel.y);
+      const float step = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -wheel : wheel;
+      view.m_orbit.m_distance = std::clamp(view.m_orbit.m_distance - step * 0.4f, 2.5f,
+                                               view.m_orbit.m_focus == entt::null ? 8.0f : 13.0f);
+    }
+    else if (event.type == SDL_MOUSEMOTION && (event.motion.state & SDL_BUTTON_LMASK))
+    {
+      auto& orbit = view.m_orbit;
+      orbit.m_offset = std::remainder(orbit.m_offset - event.motion.xrel * 0.008f, turn);
+      const float limit = turn * 0.25f + (orbit.m_focus == entt::null ? 0.195f : 0.0f);
+      if (!orbit.m_overhead)
+        orbit.m_elevation = std::clamp(orbit.m_elevation + event.motion.yrel * 0.004f, 0.22f, limit);
+    }
+    else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_RIGHT)
+    {
+      view.m_orbit = Orbit{};
+      view.m_pick = {-1, -1};
+    }
+    else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_MIDDLE && view.m_anchorBuildings)
+    {
+      int w, h;
+      SDL_GetWindowSize(view.m_window.get(), &w, &h);
+      const float scale = std::min(static_cast<float>(w) / width, static_cast<float>(h) / height);
+      if (scale > 0)
+      {
+        const int x = static_cast<int>(std::floor((event.button.x - (w - width * scale) / 2) / scale));
+        const int y = static_cast<int>(std::floor((event.button.y - (h - height * scale) / 2) / scale));
+        if (x >= 0 && x < width && y >= 0 && y < height) view.m_pick = {x, y};
+      }
+    }
+    return true;
+  }
+
+  void UnitCamera::update(const ECS::Simulation& simulation, bool allowCommands)
+  {
+    if (m_views.empty()) return;
+    const auto& registry = simulation.GetRegistry();
+    const auto* focus = SDL_GetKeyboardFocus();
+    for (const auto& view : m_views)
+    {
+      if (!allowCommands || view->m_window.get() != focus || !view->m_isReady ||
+          (!view->m_isPinned && view->m_unit != ECS::Selection::Commanded(registry, Core::LocalPlayer())))
+      {
+        view->m_control.release();
+        continue;
+      }
+      view->m_control.update(simulation, view->m_unit, view->m_hit,
+                             view->m_yaw + view->m_orbit.m_offset + turn / 8);
+    }
+  }
+
+  void UnitCamera::draw(const ECS::Simulation& simulation, float alpha)
+  {
+    if (m_views.empty()) return;
+    const auto* focus = SDL_GetKeyboardFocus();
+    const bool isGameActive = focus == m_mainWindow.GetSDLWindow() ||
+      std::any_of(m_views.begin(), m_views.end(), [focus](const auto& v) { return v->m_window.get() == focus; });
+    const auto now = SDL_GetTicks64();
+    const auto interval = 1000 / framesPerSecond;
+    for (std::size_t i = m_views.size(); i > 0; --i)
+    {
+      auto& view = *m_views[i - 1];
+      if (view.m_isPinned && !canFollow(simulation.GetRegistry(), view.m_unit))
+      {
+        remove(view);
+        continue;
+      }
+      auto* window = view.m_window.get();
+      const auto flags = SDL_GetWindowFlags(window);
+      if (flags & SDL_WINDOW_MINIMIZED) continue;
+      if (isGameActive != ((flags & SDL_WINDOW_ALWAYS_ON_TOP) != 0))
+        SDL_SetWindowAlwaysOnTop(window, isGameActive ? SDL_TRUE : SDL_FALSE);
+      const auto delay = window == focus ? interval : interval * std::min<std::size_t>(m_views.size(), 6);
+      if (now - view.m_lastDraw < delay) continue;
+      if (!drawView(view, simulation, alpha))
+      {
+        reportError("render");
+        remove(view);
+      }
+    }
+  }
+
+  bool UnitCamera::drawView(View& view, const ECS::Simulation& simulation, float alpha)
+  {
+    const auto now = SDL_GetTicks64();
+    const auto elapsed = now - view.m_lastDraw;
+    view.m_lastDraw = now;
+    auto* renderer = m_mainWindow.GetSDLRenderer();
+    // Все окна используют одни и те же промежуточные буферы по очереди.
+    constexpr auto format = SDL_PIXELFORMAT_ARGB8888;
+    if (!m_target)
+    {
+      m_target.reset(SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_TARGET, width, height));
+      if (!m_target) return false;
+    }
+    if (!m_pixels)
+    {
+      m_pixels.reset(SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, format));
+      if (!m_pixels || SDL_SetSurfaceBlendMode(m_pixels.get(), SDL_BLENDMODE_NONE) != 0) return false;
+    }
+    auto* previous = SDL_GetRenderTarget(renderer);
+    if (SDL_SetRenderTarget(renderer, m_target.get()) != 0) return false;
+    const bool isOk = view.render(renderer, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
+      SDL_RenderReadPixels(renderer, nullptr, format, m_pixels->pixels, m_pixels->pitch) == 0;
+    if (SDL_SetRenderTarget(renderer, previous) != 0) return false;
+    if (!isOk) return false;
+    if (view.m_tour.active())
+    {
+      if (!view.m_tour.capture(m_pixels.get())) return false;
+      if (!view.m_tour.active()) view.m_orbit = Orbit{};
+    }
+    return view.present(m_pixels.get());
+  }
+}

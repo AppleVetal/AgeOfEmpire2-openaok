@@ -17,6 +17,9 @@ namespace ECS::Orders {
 // Applies one order. Orders that fail their checks change nothing.
 void Execute(entt::registry& registry, Physics::Grid& grid, const Core::Command& command);
 
+// Проверяет возможность сбора без изменения текущего занятия юнита.
+bool canGather(const entt::registry& registry, entt::entity unit, entt::entity resource);
+
 // Drops the unit's current activity after a replacement order has been validated.
 void clearActivity(entt::registry& registry, entt::entity unit);
 

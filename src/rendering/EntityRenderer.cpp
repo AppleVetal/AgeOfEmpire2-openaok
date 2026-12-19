@@ -480,6 +480,95 @@ void EntityRenderer::ClearFlashes() {
     for (Flashing& f : Flashes()) f.live = false;
 }
 
+bool UnitOverlay::resolve(const entt::registry& registry, entt::entity unit, float alpha)
+{
+  namespace c = ECS::Components;
+  const auto* building = registry.try_get<c::Building>(unit);
+  if (building && building->state != c::BuildingState::Complete) return false;
+  const auto* garrison = registry.try_get<c::Garrison>(unit);
+  const bool occupied = garrison && !garrison->inside.empty();
+  const auto* hp = registry.try_get<c::Health>(unit);
+  const bool hurt = building && hp && hp->max_hp > 0 && hp->current_hp < hp->max_hp;
+  if ((!occupied && !hurt) || !registry.all_of<c::Owner, c::Identity, c::Transform>(unit) ||
+      !ECS::Vision::Shows(registry, Core::LocalPlayer(), unit)) return false;
+  const auto owner = registry.get<c::Owner>(unit).player_id;
+  const int id = registry.get<c::Identity>(unit).unit_id;
+  const auto* rules = ECS::Players::UnitOf(registry, owner, id);
+  if (!rules) return false;
+  m_flag = occupied ? rules->garrison_graphic : -1;
+  m_fire = -1;
+  if (hurt)
+  {
+    const int damage = 100 - hp->current_hp * 100 / hp->max_hp;
+    int reached = -1;
+    for (int i = 0; i < rules->damage_graphic_count; ++i)
+    {
+      const auto& stage = rules->damage_graphics[i];
+      if (damage >= stage.percent && stage.percent > reached)
+      {
+        reached = stage.percent;
+        m_fire = stage.graphic;
+      }
+    }
+  }
+  if (m_fire < 0 && m_flag < 0) return false;
+  const auto& at = registry.get<c::Transform>(unit);
+  if (!building)
+  {
+    m_x = at.previous_position.x.ToFloat() + (at.position.x.ToFloat() - at.previous_position.x.ToFloat()) * alpha;
+    m_y = at.previous_position.y.ToFloat() + (at.position.y.ToFloat() - at.previous_position.y.ToFloat()) * alpha;
+    return true;
+  }
+  // У составной постройки огонь привязан к основной секции.
+  auto& cfg = Core::ConfigManager::Get();
+  const int art = ECS::Players::ArtOf(registry, owner, id);
+  const auto* pieces = cfg.GetAnnexes(art);
+  if (!pieces) pieces = cfg.GetAnnexes(id);
+  auto anchor = at.position;
+  if (pieces)
+  {
+    for (const auto& piece : *pieces)
+    {
+      if (piece.unit_id != art && piece.unit_id != id) continue;
+      anchor.x = anchor.x + piece.fx;
+      anchor.y = anchor.y + piece.fy;
+      break;
+    }
+  }
+  EntityRenderer::ArtOffset(registry, unit, m_x, m_y);
+  m_x += anchor.x.ToFloat();
+  m_y += anchor.y.ToFloat();
+  return true;
+}
+
+void UnitOverlay::forEachFrame(uint32_t now, const std::function<void(uint32_t, int, int, int)>& draw) const
+{
+  auto& cfg = Core::ConfigManager::Get();
+  auto add = [&](int graphic, int x, int y, uint32_t phase)
+  {
+    const auto info = cfg.GetGraphic(graphic);
+    if (!info.Valid()) return;
+    const auto slp = static_cast<uint32_t>(info.slp_id);
+    const auto* atlas = HAL::GraphicCache::Get().GetAtlas(slp);
+    if (!atlas || atlas->frames.empty()) return;
+    const auto ms = static_cast<uint32_t>(std::max(1, cfg.GetFrameMs(graphic, 100)));
+    const auto frame = (now / ms + phase) % atlas->frames.size();
+    if (atlas->frames[frame].rect.w > 0) draw(slp, static_cast<int>(frame), x, y);
+  };
+  for (int graphic : {m_fire, m_flag})
+  {
+    if (graphic < 0) continue;
+    const auto& deltas = Core::Media::Deltas(graphic);
+    if (deltas.empty()) add(graphic, 0, 0, 0);
+    uint32_t phase = 0;
+    for (const auto& delta : deltas)
+    {
+      add(delta.graphic, delta.offset_x, delta.offset_y, phase);
+      phase += 7;
+    }
+  }
+}
+
 void EntityRenderer::ArtOffset(const entt::registry& registry, entt::entity entity, float& ox,
                                float& oy) {
     ox = 0.0f;
@@ -1115,95 +1204,24 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
         }
     }
 
-    // Overlays drawn over a building or a ship from the dat's composite
-    // graphics, each a set of graphics at pixel offsets from the unit's own
-    // anchor. Fire on a damaged building: its damage graphic for how hurt it
-    // is, the stages thresholds of damage taken (25%, 50%, 75%), the heaviest
-    // reached showing. Flags on a building or a transport with anyone inside:
-    // its garrison graphic. Presentation only: what shows is derived from the
-    // simulation each frame, and the art animates on the wall clock.
+    // Огонь и флаги рисуются над всеми секциями здания.
     {
-        auto& cfg = Core::ConfigManager::Get();
         const uint32_t now = SDL_GetTicks();
-        auto overlay = [&](entt::entity b) {
-            const auto* who = registry.try_get<ECS::Components::Owner>(b);
-            const auto* what = registry.try_get<ECS::Components::Identity>(b);
-            if (who == nullptr || what == nullptr || !registry.all_of<ECS::Components::Transform>(b)) return;
+        auto overlay = [&](entt::entity b)
+        {
+            UnitOverlay layers;
+            if (!layers.resolve(registry, b, alpha)) return;
             const auto* building = registry.try_get<ECS::Components::Building>(b);
-            if (building != nullptr && building->state != ECS::Components::BuildingState::Complete) {
-                return;
-            }
-            const auto* garrison = registry.try_get<ECS::Components::Garrison>(b);
-            const bool occupied = garrison != nullptr && !garrison->inside.empty();
-            const auto* hp = registry.try_get<ECS::Components::Health>(b);
-            const bool hurt = building != nullptr && hp != nullptr && hp->max_hp > 0 &&
-                              hp->current_hp < hp->max_hp;
-            if (!occupied && !hurt) return;
-            if (!ECS::Vision::Shows(registry, Core::LocalPlayer(), b)) return;
-            const Core::PlayerId owner = who->player_id;
-            const int unit_id = what->unit_id;
-            const auto* rules = ECS::Players::UnitOf(registry, owner, unit_id);
-            if (rules == nullptr) return;
-            int stage = -1;
-            if (hurt) {
-                const int damage = 100 - hp->current_hp * 100 / hp->max_hp;
-                int reached = -1;
-                for (int i = 0; i < rules->damage_graphic_count; ++i) {
-                    const auto& dg = rules->damage_graphics[i];
-                    if (damage >= dg.percent && dg.percent > reached) {
-                        reached = dg.percent;
-                        stage = dg.graphic;
-                    }
-                }
-            }
-            const int flags = occupied ? rules->garrison_graphic : -1;
-            if (stage < 0 && flags < 0) return;
-
-            // A building's are anchored on the building unit's own piece,
-            // which in a composed building need not be the origin tile.
-            const auto& at = registry.get<ECS::Components::Transform>(b);
-            Core::Fixed32 ax = at.position.x;
-            Core::Fixed32 ay = at.position.y;
-            float wx = 0.0f, wy = 0.0f;
-            if (building != nullptr) {
-                const int art = ECS::Players::ArtOf(registry, owner, unit_id);
-                const auto* pieces = cfg.GetAnnexes(art);
-                if (pieces == nullptr) pieces = cfg.GetAnnexes(unit_id);
-                if (pieces != nullptr) {
-                    for (const auto& piece : *pieces) {
-                        if (piece.unit_id == art || piece.unit_id == unit_id) {
-                            ax = ax + piece.fx;
-                            ay = ay + piece.fy;
-                            break;
-                        }
-                    }
-                }
-                float ox = 0.0f, oy = 0.0f;
-                ArtOffset(registry, b, ox, oy);
-                wx = ax.ToFloat() + ox;
-                wy = ay.ToFloat() + oy;
-            } else {
-                wx = at.previous_position.x.ToFloat() + (ax.ToFloat() - at.previous_position.x.ToFloat()) * alpha;
-                wy = at.previous_position.y.ToFloat() + (ay.ToFloat() - at.previous_position.y.ToFloat()) * alpha;
-            }
+            const float wx = layers.m_x, wy = layers.m_y;
             const float bx = (wx - wy) * (Core::IsometricMath::TILE_WIDTH / 2.0f) - cx;
             const float by = (wx + wy) * (Core::IsometricMath::TILE_HEIGHT / 2.0f) - cy -
                              Ground::HeightPx(grid, wx, wy);
             if (bx < cull_min_x || bx > cull_max_x || by < cull_min_y || by > cull_max_y) return;
-
-            auto add_flame = [&](int graphic, int ox, int oy, int phase) {
-                const auto info = cfg.GetGraphic(graphic);
-                if (!info.Valid()) return;
-                const HAL::GraphicAtlas* atlas =
-                    graphics.GetAtlas(static_cast<uint32_t>(info.slp_id));
-                if (!atlas || atlas->frames.empty()) return;
-                const HAL::ArtPlace art = graphics.Art(static_cast<uint32_t>(info.slp_id), ColourOf(registry, b));
-                if (art.page == nullptr) return;
-                const int frame_ms = std::max(1, cfg.GetFrameMs(graphic, 100));
-                const size_t frame = (now / static_cast<uint32_t>(frame_ms) +
-                                      static_cast<uint32_t>(phase)) % atlas->frames.size();
-                const HAL::GraphicFrame& gf = atlas->frames[frame];
-                if (gf.rect.w <= 0) return;
+            layers.forEachFrame(now, [&](uint32_t slp, int frame, int ox, int oy)
+            {
+                const auto art = graphics.Art(slp, ColourOf(registry, b));
+                if (!art.page) return;
+                const auto& gf = graphics.GetAtlas(slp)->frames[frame];
                 RenderEntry e{};
                 // In front of every piece of the building it is drawn on.
                 e.depth = building != nullptr ? wx + wy + 3.0f : wx + wy;
@@ -1218,23 +1236,7 @@ void EntityRenderer::DrawGroundLevel(ECS::Simulation& sim, Renderer& renderer, S
                 e.sel_sx = bx;
                 e.sel_sy = by;
                 entries.push_back(e);
-            };
-
-            auto add_composite = [&](int graphic) {
-                const auto& deltas = Core::Media::Deltas(graphic);
-                if (deltas.empty()) {
-                    add_flame(graphic, 0, 0, 0);
-                    return;
-                }
-                int phase = 0;
-                for (const auto& delta : deltas) {
-                    // Staggered, so a dozen flames do not flicker in step.
-                    add_flame(delta.graphic, delta.offset_x, delta.offset_y, phase);
-                    phase += 7;
-                }
-            };
-            if (stage >= 0) add_composite(stage);
-            if (flags >= 0) add_composite(flags);
+            });
         };
         // Only a building or something holding a garrison wears either.
         for (auto b : registry.view<ECS::Components::Building>()) overlay(b);
