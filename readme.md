@@ -186,16 +186,16 @@ links refer to upstream releases, not builds of this mod.
 
 ## Clean up temporary files on Windows
 
-[Clean-OpenAoK.bat](Clean-OpenAoK.bat) uses Windows PowerShell. It expects the repository folder to be named `OpenAoK-source` and the script to sit **one level above it**, alongside `OpenAoK-build-support` and `outputs`. Running the repository copy directly will fail the workspace check.
-
-Close the installer builder and test recorders. From the repository root in PowerShell, copy the script once and preview the cleanup.
+Close the installer builder and test recorders. Run [Clean-OpenAoK.bat](Clean-OpenAoK.bat) directly from the repository root in Windows PowerShell. Preview the folders, file counts and sizes first.
 
 ```powershell
-Copy-Item .\Clean-OpenAoK.bat ..\Clean-OpenAoK.bat -Confirm
-..\Clean-OpenAoK.bat /preview
+.\Clean-OpenAoK.bat /preview
+.\Clean-OpenAoK.bat
 ```
 
-Run `..\Clean-OpenAoK.bat` or double-click the workspace copy. Review the folders, file counts and sizes. Type `YES` to delete permanently or press Enter to cancel. The script reports the number and size of deleted files.
+You can also double-click the script. Type `YES` to delete permanently or press Enter to cancel. The script reports the number and size of deleted files.
+
+The script detects the repository from its own location and checks `CMakeLists.txt`. An existing copy one level above a folder named `OpenAoK-source` still works. Both layouts look for `OpenAoK-build-support` and `outputs` alongside the repository.
 
 Cleanup covers installer staging files matching the manifest hashes, temporary POV test BMPs and numbered PNG frames for supported video exports with an existing MP4. It leaves installed games, setup executables, source files, gallery images and finished videos in place.
 

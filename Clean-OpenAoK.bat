@@ -9,7 +9,28 @@ if "%CLEAN_PREVIEW%"=="0" pause
 exit /b %result%
 # POWERSHELL_BODY
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $env:CLEAN_SELF
+$scriptDir = Split-Path -Parent $env:CLEAN_SELF
+function Test-OpenAoKRepository($dir) {
+    $cmake = Join-Path $dir 'CMakeLists.txt'
+    if (!(Test-Path -LiteralPath $cmake -PathType Leaf)) { return $false }
+    if (((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ((Get-Item -LiteralPath $cmake -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    return [bool](Select-String -LiteralPath $cmake -Pattern '^\s*project\s*\(\s*OpenAoK\b' -Quiet)
+}
+
+if (Test-OpenAoKRepository $scriptDir) {
+    $repo = $scriptDir
+    $root = Split-Path -Parent $repo
+} else {
+    $root = $scriptDir
+    $repo = Join-Path $root 'OpenAoK-source'
+    if (!(Test-OpenAoKRepository $repo)) { throw 'Не найден корень проекта OpenAoK.' }
+}
+if (!$root -or $root -eq [IO.Path]::GetPathRoot($root) -or
+    ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Небезопасный рабочий каталог.'
+}
+Write-Host "OpenAoK  $repo"
 $preview = $env:CLEAN_PREVIEW -eq '1'
 $items = New-Object 'System.Collections.Generic.List[object]'
 $links = [IO.FileAttributes]::ReparsePoint
@@ -54,7 +75,7 @@ function Find-PayloadFiles($folder, $base, $map, $proof) {
     }
 }
 
-if (!(Test-LocalPath "$root\OpenAoK-source\CMakeLists.txt")) { throw 'Не найден корень проекта OpenAoK.' }
+if (!(Test-LocalPath "$repo\CMakeLists.txt")) { throw 'Не найден корень проекта OpenAoK.' }
 Write-Host 'Проверка временных файлов OpenAoK. Закройте сборщик и запись тестов.'
 $installer = "$root\OpenAoK-build-support\installer"
 if (Test-LocalPath $installer) {
@@ -70,7 +91,7 @@ if (Test-LocalPath $installer) {
         }
     }
 }
-foreach ($check in Get-ChildItem -LiteralPath "$root\OpenAoK-source" -Directory -Filter 'verify-*') {
+foreach ($check in Get-ChildItem -LiteralPath $repo -Directory -Filter 'verify-*') {
     if ($check.Attributes -band $links) { continue }
     $tour = Join-Path $check.FullName 'pov-catalog\tour'
     if (!(Test-LocalPath $tour)) { continue }
