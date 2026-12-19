@@ -2,7 +2,20 @@
 setlocal DisableDelayedExpansion
 set "CLEAN_SELF=%~f0"
 set "CLEAN_PREVIEW=0"
-if /i "%~1"=="/preview" set "CLEAN_PREVIEW=1"
+set "CLEAN_EXTENDED=0"
+:options
+if "%~1"=="" goto run
+if /i "%~1"=="/preview" (
+    set "CLEAN_PREVIEW=1"
+) else if /i "%~1"=="/extended" (
+    set "CLEAN_EXTENDED=1"
+) else (
+    echo Usage: Clean-OpenAoK.bat [/extended] [/preview]
+    exit /b 2
+)
+shift
+goto options
+:run
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -Command "$s=[IO.File]::ReadAllText($env:CLEAN_SELF); & ([scriptblock]::Create($s.Substring($s.IndexOf('# POWER'+'SHELL_BODY'))))"
 set "result=%errorlevel%"
 if "%CLEAN_PREVIEW%"=="0" pause
@@ -115,23 +128,49 @@ foreach ($video in 'drive\POV-controls.mp4','installed-052\POV-052.mp4','rotor\M
         }
     }
 }
-if (!$items.Count) { Write-Host 'Временных файлов для удаления нет.'; return }
-foreach ($g in $items | Group-Object Group) {
-    Write-Host ('{0}   {1} файлов   {2:N2} МБ' -f $g.Name,$g.Count,(($g.Group | Measure-Object Size -Sum).Sum / 1MB))
+function Find-BuildFiles($folder) {
+    foreach ($file in Get-ChildItem -LiteralPath $folder -Force) {
+        if ($file.Attributes -band $links) { continue }
+        if ($file.PSIsContainer) {
+            # Входим только в известные каталоги сборки, исключая зависимости.
+            if ($folder -eq $build -and $file.Name -notmatch '^(CMakeFiles|data-tools|Testing|air-(focused|tmp|verified)|pov-(360|catalog|compare|detail|drive|final\d+|lab|rotor)|pr\d+|pr-pov-check|random-map-check|shadow-video|unit-camera|Debug|Release|RelWithDebInfo|MinSizeRel)$') { continue }
+            if ($file.Name -match '^(_deps|deps|dependencies|third.party|external|extern|genieutils|vendor|vcpkg_installed|node_modules|assets|mods|.*\.dir)$' -and
+                $file.Name -notin 'OpenAoK.dir','dump_dat.dir','boo.dir','foo.dir') { continue }
+            Find-BuildFiles $file.FullName
+        } elseif ($file.Extension -in '.obj','.o','.log' -or $file.Name -eq 'CMakeCache.txt') {
+            Add-TemporaryFile $file $folder "$repo\CMakeLists.txt"
+        }
+    }
 }
-Write-Host ('Итого {0} файлов, {1:N2} МБ' -f $items.Count,(($items | Measure-Object Size -Sum).Sum / 1MB))
-if ($preview) { return }
-if ((Read-Host 'Для удаления введите YES, для отмены нажмите Enter') -cne 'YES') { Write-Host 'Отменено.'; return }
-$bytes = 0L
-$count = 0
-foreach ($item in $items) {
-    try {
-        if (!(Test-LocalPath $item.Path) -or !(Test-LocalPath $item.Proof)) { continue }
-        $file = Get-Item -LiteralPath $item.Path -Force
-        if ($file.PSIsContainer -or $file.Length -ne $item.Size -or $file.LastWriteTimeUtc -ne $item.Time) { continue }
-        Remove-Item -LiteralPath $file.FullName -Force
-        $bytes += $item.Size
-        $count++
-    } catch { Write-Warning $_.Exception.Message }
+
+function Invoke-CleanupGroup($title, $confirmation) {
+    Write-Host $title
+    if (!$items.Count) { Write-Host 'Временных файлов для удаления нет.'; return }
+    foreach ($g in $items | Group-Object Group) {
+        Write-Host ('{0}   {1} файлов   {2:N2} МБ' -f $g.Name,$g.Count,(($g.Group | Measure-Object Size -Sum).Sum / 1MB))
+    }
+    Write-Host ('Итого {0} файлов, {1:N2} МБ' -f $items.Count,(($items | Measure-Object Size -Sum).Sum / 1MB))
+    if ($preview) { return }
+    if ((Read-Host "Для удаления введите $confirmation, для отмены нажмите Enter") -cne $confirmation) { Write-Host 'Отменено.'; return }
+    $bytes = 0L
+    $count = 0
+    foreach ($item in $items) {
+        try {
+            if (!(Test-LocalPath $item.Path) -or !(Test-LocalPath $item.Proof)) { continue }
+            $file = Get-Item -LiteralPath $item.Path -Force
+            if ($file.PSIsContainer -or $file.Length -ne $item.Size -or $file.LastWriteTimeUtc -ne $item.Time) { continue }
+            Remove-Item -LiteralPath $file.FullName -Force
+            $bytes += $item.Size
+            $count++
+        } catch { Write-Warning $_.Exception.Message }
+    }
+    Write-Host ('Удалено {0} файлов ({1:N2} МБ). Пропущено {2}.' -f $count,($bytes / 1MB),($items.Count-$count))
 }
-Write-Host ('Удалено {0} файлов ({1:N2} МБ). Пропущено {2}.' -f $count,($bytes / 1MB),($items.Count-$count))
+
+Invoke-CleanupGroup 'Безопасная очистка' 'YES'
+if ($env:CLEAN_EXTENDED -eq '1') {
+    $items.Clear()
+    $build = Join-Path $repo 'build'
+    if (Test-LocalPath $build) { Find-BuildFiles $build }
+    Invoke-CleanupGroup 'Расширенная очистка. После удаления кэша заново настройте CMake и пересоберите проект.' 'DELETE BUILD'
+}

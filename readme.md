@@ -199,6 +199,19 @@ The script detects the repository from its own location and checks `CMakeLists.t
 
 Cleanup covers installer staging files matching the manifest hashes, temporary POV test BMPs and numbered PNG frames for supported video exports with an existing MP4. It leaves installed games, setup executables, source files, gallery images and finished videos in place.
 
+### Optional build cleanup
+
+Stop builds and close the game first. The default mode leaves build files alone. To include build cleanup, run these commands from the repository root.
+
+```powershell
+.\Clean-OpenAoK.bat /extended /preview
+.\Clean-OpenAoK.bat /extended
+```
+
+The preview lists both groups without deleting anything. Each nonempty group has its own prompt. Type `YES` for the standard files and `DELETE BUILD` for build files. Press Enter to skip just the current group.
+
+The extended step targets `.obj`, `.o`, `CMakeCache.txt` and temporary `.log` files in `build` and recognized build subfolders. It skips linked directories and dependency trees and keeps executables, libraries, presets and response files. After deleting the cache, rerun CMake with your original options and rebuild. Settings stored only in the cache will be lost.
+
 ## Why
 
 Playing Age of Empires II on a phone has been a dream of mine since I was a
