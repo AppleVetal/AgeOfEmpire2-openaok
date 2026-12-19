@@ -241,6 +241,41 @@ With a mouse and keyboard, the controls are the original's: left-click and
 drag to select, right-click to order, the command panel and its hotkeys for the
 rest. The mouse wheel also zooms the view, which the original could not.
 
+**Unit camera (desktop prototype).** [Generate the 3D building catalog](tools/pov/README.md)
+from your own game data to see the detailed buildings and rotating windmills.
+In windowed mode (`--windowed`),
+select one of your units and press **F8**. You can move the camera window
+to another monitor. It follows your selection and respects fog of war.
+For a group it follows the unit shown in the command panel.
+
+**Shift+F8** opens one pinned window per selected unit and brings existing
+views to the front. Controls apply only to the unit in the active window.
+
+- Move relative to the camera with **WASD** or the **arrow keys**.
+  Release the keys to stop moving.
+- Aim at a target and press **E** when an action prompt appears.
+  **Space** cancels the current order.
+- Drag with the left mouse button to look around, scroll to change
+  distance and right-click to reset the view.
+- **P** pins the unit or resumes following your selection. **Esc** or
+  **F8** in a camera window closes that window.
+- Middle-click a visible building to inspect it. Drag with the left mouse
+  button to orbit the building or look down at the roof. Right-click or
+  move the unit to resume following it.
+- **T** switches between an overhead view and the previous tilt.
+- **B** compares the two building modes in the active window. By default
+  the camera generates a sprite for the current angle from a model with
+  reconstructed walls, roofs and details for each building type. Flat
+  mode uses the original artwork. Both modes show fire on damaged buildings.
+
+Launch with `--pov-test` to open the scout's camera facing a burning town
+centre. Land and air units start nearby. Ships line the shore and rows of
+buildings stand beyond the town centre. Select the villager near the gold
+mine to try **E**.
+Use `--pov-test --select KNGHT` to start with the knight by the castle
+and watch tower. Maximize the view and press **B** to compare the walls
+and roads from the same position.
+
 On a touch screen the game is played as with a mouse, and it is surprisingly
 comfortable: tap to click, hold to right-click, drag one finger to select, two
 fingers to scroll the map, pinch to zoom. This is the same on Android phones,

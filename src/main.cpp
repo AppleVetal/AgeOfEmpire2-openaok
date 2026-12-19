@@ -25,6 +25,7 @@
 #include "core/Gorynych.h"
 #include "core/CommandQueue.h"
 #include "verify/AIGame.h"
+#include "verify/CameraMap.h"
 #include "verify/Harness.h"
 
 #include <SDL2/SDL.h>
@@ -40,6 +41,7 @@
 #include "hal/Window.h"
 #include "ecs/Simulation.h"
 #include "rendering/Renderer.h"
+#include "rendering/UnitCamera.h"
 #include "rendering/EntityRenderer.h"
 #include "rendering/Alerts.h"
 #include "rendering/TerrainRenderer.h"
@@ -92,6 +94,8 @@ namespace {
 // Everything the command line can ask for: the lobby's choices for a game
 // started straight from it, and the development tools.
 struct Launch {
+    bool m_isRussian = false;
+    bool m_isCameraMap = false;
     // --screenshot <path> renders a few frames, writes the frame to a BMP and
     // exits.
     std::string screenshot_path;
@@ -291,6 +295,11 @@ void ParseFlags(int argc, char* argv[], Launch& launch) {
             launch.widescreen = true;
         } else if (arg == "--frame-width" && i + 1 < argc) {
             launch.frame_width = std::max(0, std::atoi(argv[++i]));
+        } else if (arg == "--pov-test") {
+            launch.direct = true;
+            launch.m_isCameraMap = true;
+            launch.window.fullscreen = false;
+            if (launch.select_name.empty()) launch.select_name = "SCOUT";
         } else if (arg == "--game") {
             // Straight into a game from the command line's lobby.
             launch.direct = true;
@@ -1173,7 +1182,11 @@ GameEnd RunGame(HAL::Window& window, Rendering::Renderer& renderer, Core::GameSe
     if (session.role == Net::Role::Offline) setup.cheats = true;
     auto sim = std::make_unique<ECS::Simulation>();
     if (play.playback != nullptr) setup = play.playback->setup;
-    sim->Init(setup);
+    if (launch.m_isCameraMap && session.role == Net::Role::Offline && play.load_path.empty() && !play.playback)
+    {
+        if (!Verify::initCameraMap(*sim, setup)) return GameEnd::Quit;
+    }
+    else sim->Init(setup);
     if (launch.stress && play.load_path.empty() && session.restore.empty()) Verify::Stress::Populate(*sim);
     // The lobby as the game began, the computer players' colours settled.
     setup = sim->Setup();
@@ -1351,6 +1364,9 @@ GameEnd RunGame(HAL::Window& window, Rendering::Renderer& renderer, Core::GameSe
     } perf;
     bool told_outcome = false;
     GameEnd end = GameEnd::Quit;
+    Rendering::UnitCamera unitCamera(window, launch.m_isRussian);
+    if (launch.m_isCameraMap && launch.screenshot_path.empty() && !play.playback &&
+        play.load_path.empty() && session.role == Net::Role::Offline) unitCamera.followSelection();
 
     bool running = true;
     // A saved single-player game takes them too: the lobby it was saved
@@ -1375,7 +1391,16 @@ GameEnd RunGame(HAL::Window& window, Rendering::Renderer& renderer, Core::GameSe
                                                        : HAL::TextInput::Kind::None);
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT) { running = false; end = GameEnd::Quit; }
+            if (unitCamera.handleEvent(event, *sim, GameDialogs::Current() == GameDialogs::Dialog::None)) continue;
+            // Пока открыто второе окно, закрытие главного может не вызвать SDL_QUIT.
+            if (event.type == SDL_QUIT ||
+                (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
+                 event.window.windowID == SDL_GetWindowID(window.GetSDLWindow())))
+            {
+                running = false;
+                end = GameEnd::Quit;
+                break;
+            }
             // Input sees the game's own pixels, never the window's.
             window.TranslateEvent(event);
             // A dialog over the game takes its input first.
@@ -1426,6 +1451,7 @@ GameEnd RunGame(HAL::Window& window, Rendering::Renderer& renderer, Core::GameSe
             Core::CommandQueue::Get().PushCommand(Core::ResignCommand{Core::LocalPlayer()});
             break;
         case GameDialogs::Outcome::Ended: {
+            unitCamera.close();
             // Between the end's message and the achievements: a campaign's
             // scenario won has its closing slides, and William Wallace's go
             // straight back to the campaign's map with no achievements; a
@@ -1478,6 +1504,8 @@ GameEnd RunGame(HAL::Window& window, Rendering::Renderer& renderer, Core::GameSe
             }
         }
 
+        unitCamera.update(*sim, !paused && !play.playback && running &&
+                          GameDialogs::Current() == GameDialogs::Dialog::None);
         // === Fixed-step simulation ===
         const auto sim_start = std::chrono::high_resolution_clock::now();
         const uint64_t tick_before = sim->Tick();
@@ -1592,6 +1620,7 @@ GameEnd RunGame(HAL::Window& window, Rendering::Renderer& renderer, Core::GameSe
             end = GameEnd::Quit;
         }
         renderer.Finish(*sim, window);
+        if (running) unitCamera.draw(*sim, alpha);
 
         if (launch.perf) {
             const auto end_of_frame = std::chrono::high_resolution_clock::now();
@@ -1926,6 +1955,7 @@ int main(int argc, char* argv[]) {
     if (!LoadData(worldcraftLanguage)) return -1;
 
     Launch launch;
+    launch.m_isRussian = worldcraftLanguage == "ru";
     launch.window.title = "OpenAoK";
     // The game's screen size: one of the three, from the profile
     // unless the command line says otherwise. Windowed, the window is this

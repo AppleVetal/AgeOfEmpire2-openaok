@@ -1,0 +1,66 @@
+﻿#pragma once
+
+#include <SDL2/SDL.h>
+#include <memory>
+
+namespace Rendering
+{
+  // Переводит вершины ландшафта и построек в одну систему координат камеры.
+  struct PovProjection
+  {
+    static constexpr int width = 800;
+    static constexpr int height = 450;
+    static constexpr float focal = 406.0f;
+    SDL_FPoint m_eye{};
+    SDL_FPoint m_forward{};
+    float m_z = 0.0f;
+    float m_sin = 0.0f;
+    float m_cos = 1.0f;
+
+    constexpr float depth(float x, float y) const
+    {
+      return (x - m_eye.x) * m_forward.x + (y - m_eye.y) * m_forward.y;
+    }
+
+    constexpr float side(float x, float y) const
+    {
+      return (y - m_eye.y) * m_forward.x - (x - m_eye.x) * m_forward.y;
+    }
+
+    constexpr float distance(float x, float y, float z) const
+    {
+      return depth(x, y) * m_cos + (m_z - z) * m_sin;
+    }
+  };
+
+  // Состояние одной видимой постройки без ссылок на симуляцию.
+  struct BuildingPose
+  {
+    int m_id;
+    int m_piece;
+    float m_x, m_y, m_ground;
+    SDL_Color m_team;
+    Uint8 m_opacity;
+    bool m_isFogged;
+    bool m_isSite;
+    bool m_isOpen;
+    Uint64 m_animationMs = 0;
+  };
+
+  // Формирует прозрачный спрайт здания для текущего ракурса и хранит его маску.
+  class BuildingSprites
+  {
+  public:
+    BuildingSprites();
+    ~BuildingSprites();
+
+    bool draw(SDL_Renderer* renderer, const PovProjection& camera, const BuildingPose& pose);
+    SDL_FPoint dimensions(int id);
+    bool covers(int x, int y) const;
+    SDL_FPoint attachment(int index) const;
+
+  private:
+    struct Storage;
+    std::unique_ptr<Storage> m_data;
+  };
+}

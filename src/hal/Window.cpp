@@ -1,5 +1,6 @@
 ﻿#include "Window.h"
 #include "GraphicCache.h"
+#include "TextureManager.h"
 #include "Pad.h"
 #include "TextInput.h"
 #include "Touch.h"
@@ -143,7 +144,11 @@ bool Window::Fullscreen() const {
 void Window::Shutdown() {
     if (g_main == this) g_main = nullptr;
     // SDL destroys the renderer's textures too; empty the cache while they are alive.
-    if (renderer) GraphicCache::Get().Shutdown();
+    if (renderer)
+    {
+        TextureManager::Get().Shutdown();
+        GraphicCache::Get().Shutdown();
+    }
     if (frame)    { SDL_DestroyTexture(frame);     frame = nullptr; }
     if (renderer) { SDL_DestroyRenderer(renderer); renderer = nullptr; }
     if (window)   { SDL_DestroyWindow(window);     window = nullptr; }
@@ -288,6 +293,13 @@ void Window::MouseState(int& x, int& y) const {
     if (held_mouse) {
         x = held_x;
         y = held_y;
+        return;
+    }
+    // SDL_GetMouseState возвращает координаты относительно окна под мышью.
+    if (const auto* focus = SDL_GetMouseFocus(); focus && focus != window)
+    {
+        x = -game_w;
+        y = -game_h;
         return;
     }
     int wx = 0;

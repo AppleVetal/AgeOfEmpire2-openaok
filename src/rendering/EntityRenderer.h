@@ -1,10 +1,21 @@
 ﻿#pragma once
+#include <functional>
 #include <SDL2/SDL.h>
 #include "ecs/Simulation.h"
 
 namespace Rendering {
 
 class Renderer;
+
+// Определяет положение и кадры огня и флагов для всех видов одной партии.
+struct UnitOverlay
+{
+  float m_x = 0, m_y = 0;
+  int m_fire = -1, m_flag = -1;
+
+  bool resolve(const entt::registry& registry, entt::entity unit, float alpha);
+  void forEachFrame(uint32_t now, const std::function<void(uint32_t, int, int, int)>& draw) const;
+};
 
 class EntityRenderer {
 public:

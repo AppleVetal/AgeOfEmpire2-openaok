@@ -150,8 +150,11 @@ bool OwnTaskNames(const entt::registry& registry, entt::entity unit, entt::entit
     return false;
 }
 
-// Returns false if the unit cannot gather it.
-bool GatherFrom(entt::registry& registry, entt::entity unit, entt::entity resource) {
+} // namespace
+
+bool canGather(const entt::registry& registry, entt::entity unit, entt::entity resource)
+{
+    if (!registry.valid(unit)) return false;
     if (!registry.valid(resource) || !registry.all_of<Components::Resource>(resource)) {
         return false;
     }
@@ -167,6 +170,15 @@ bool GatherFrom(entt::registry& registry, entt::entity unit, entt::entity resour
             return false;
         }
     }
+    return true;
+}
+
+namespace {
+
+// Returns false if the unit cannot gather it.
+bool GatherFrom(entt::registry& registry, entt::entity unit, entt::entity resource) {
+    if (!canGather(registry, unit, resource)) return false;
+    auto* worker = registry.try_get<Components::Worker>(unit);
     DropCurrentJob(registry, unit);
 
     // The worker system walks it there, to stand beside the resource's tile.
