@@ -1,4 +1,4 @@
-const fs=require("fs"),base=__dirname+"/../../OpenAoK-source/assets/",read=x=>JSON.parse(fs.readFileSync(base+"extracted_data/"+x+".json")),g=read("graphics"),units=read("units"),r=read("rules").units,art=read("buildings").art,media=read("media").graphics,ann=read("annexes.overrides"),ids=Object.keys(r).filter(k=>r[k].type===80&&![11,51,54].includes(r[k].class)&&r[k].stack_unit<0&&(r[k].head_unit<0||r[k].annexes.length)).map(Number);
+const fs=require("fs"),base=(process.argv[2] || __dirname+"/../../OpenAoK-source/assets")+"/",read=x=>JSON.parse(fs.readFileSync(base+"extracted_data/"+x+".json")),g=read("graphics"),units=read("units"),r=read("rules").units,art=read("buildings").art,media=read("media").graphics,ann=read("annexes.overrides"),ids=Object.keys(r).filter(k=>r[k].type===80&&![11,51,54].includes(r[k].class)&&r[k].stack_unit<0&&(r[k].head_unit<0||r[k].annexes.length)).map(Number);
 const {PNG}=require('pngjs'), sharp=require('sharp');
 const pal=fs.readFileSync(base+"original/interfac_extracted/50500.bina","utf8").trim().split(/\r?\n/).slice(3).map(s=>s.trim().split(/\s+/).map(Number));
 const db=new Map();

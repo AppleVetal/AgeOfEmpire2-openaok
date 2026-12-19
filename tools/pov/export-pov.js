@@ -34,7 +34,7 @@ function paint(mesh,W,H,face,ia,ib,ic){
     return color(rgb>>16,rgb>>8&255,rgb&255,face.albedo*face.light*(shadow&&m!=='light'?.71:1));
   };
 }
-const dir='../../OpenAoK-source/assets/pov';
+const dir=(process.argv[2] || '../../OpenAoK-source/assets')+'/pov';
 fs.mkdirSync(dir,{recursive:true});
 const file=dir+'/buildings.pov',fd=fs.openSync(file+'.tmp','w');
 const header=Buffer.alloc(8+items.length*16);
@@ -102,6 +102,7 @@ function emit(o){
   assert.equal(fs.writeSync(fd,data,0,data.length,offset),data.length);
   offset+=data.length;
   entries.set(o.id,[o.id,start,data.length]);
+  if(o.id===129||o.id===130)assert(rotor,'Missing rotor for mill '+o.id);
   if(rotor){
     const trailer=Buffer.alloc(24);
     trailer.write('ROT1');
@@ -117,6 +118,8 @@ function emit(o){
 }
 for(const o of items)if(o.id===o.base)emit(o);
 assert.equal(entries.size,93);assert.equal(items.length,115);
+assert.equal(new Set(items.map(o=>o.id)).size,items.length);
+for(const o of items)assert(entries.has(o.base),'Missing POV model for '+o.id);
 items.forEach((o,i)=>[o.id,...entries.get(o.base)].forEach((v,k)=>header.writeUInt32LE(v,8+i*16+k*4)));
 assert.equal(fs.writeSync(fd,header,0,header.length,0),header.length);
 fs.closeSync(fd);

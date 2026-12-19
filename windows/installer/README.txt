@@ -6,6 +6,22 @@ Packaging uses the existing build/OpenAoK.exe and SDL2.dll, prepared assets,
 fonts, music, and the mods/worldcraft package. The engine is not recompiled.
 The recipient installs the game without Python, a compiler, or data preparation.
 
+POV is included in every package. On the packaging machine, install Node.js
+(tested with 24.20.0). In OpenAoK-source/tools/pov, run this command once
+and repeat when the dependencies change.
+  npm install --no-package-lock
+
+Build a current POV-enabled engine first. Use --engine PATH to package an
+alternate EXE. The standard MinGW build links winpthreads statically. For a
+dynamic build, use --mingw-bin PATH to select the matching MinGW bin folder
+if g++ on PATH is from another toolchain or unavailable.
+
+Each run generates assets/pov/buildings.pov from the staged local game data
+in a fresh workspace. It does not use the development catalog. The installer
+manifest records the model count, entry count and catalog SHA-256. Missing
+POV support or a failed export stops packaging before NSIS runs. Node.js and
+the export tools are not required on the player's computer.
+
 Compiler: portable NSIS 3.13.
   https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download
   SHA-256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
@@ -22,6 +38,7 @@ Repackaging creates a separate working directory without deleting the old one.
 
 Verifying the finished installer:
   python OpenAoK-source/windows/installer/Verify-Installer.py
+If you packaged with --output PATH, pass the same option to the verifier.
 It requires that no copy is already installed, creates a separate test folder,
 compares every file, runs 10 engine checks, the menu, and a planting match,
 then checks uninstallation while preserving an unrelated file. Development

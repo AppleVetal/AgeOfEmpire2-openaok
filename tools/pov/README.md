@@ -2,6 +2,9 @@
 
 ## English
 
+The [Windows installer builder](../../windows/installer/README.txt) runs this
+export automatically. The steps below are for a manual development export.
+
 The desktop camera needs `assets/pov/buildings.pov` for the detailed 3D
 buildings and moving mill sails. The flat view (**B**) uses the original
 artwork. Generate the catalog locally from your own prepared game data.
@@ -16,6 +19,9 @@ artwork. Generate the catalog locally from your own prepared game data.
    images, JSON and the generated catalog out of Git.
 
 ## Русский
+
+[Сборщик установщика Windows](../../windows/installer/README_ru.txt) выполняет
+экспорт автоматически. Ниже описан ручной экспорт для разработки.
 
 Для объёмных зданий и вращения крыльев нужен файл `assets/pov/buildings.pov`.
 Режим плоских спрайтов (**B**) использует исходную графику игры.
