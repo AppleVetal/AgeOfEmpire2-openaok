@@ -1,8 +1,11 @@
 ﻿#include "UnitCamera.h"
+#include "core/Profile.h"
+#include "PovOutput.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,7 +20,6 @@
 #include "TerrainRenderer.h"
 #include "Text.h"
 #include "core/FixedMath.h"
-#include "core/Profile.h"
 #include "core/UnitControl.h"
 #include "ecs/components/Selectable.h"
 #include "core/IsometricMath.h"
@@ -145,6 +147,7 @@ namespace Rendering
 
       int m_heading = 0;
       int m_terrainRange = range;
+      bool m_allowCache = false;
 
       void place(SDL_FPoint at, float z, float yaw, const Orbit& orbit, const Physics::Grid& grid,
                  const ECS::Vision::Map* vision)
@@ -626,12 +629,12 @@ namespace Rendering
         const bool blocks = isForeground && std::abs(m_camera.side(item.m_x, item.m_y)) <
                             0.52f * ECS::Buildings::FootprintTiles(item.m_structure) + 0.35f;
         const Uint8 opacity = item.m_root == m_focus ? 255 : blocks ? 64 : distanceAlpha(item.m_depth);
+        if (opacity == 0) return true;
         const int artId = building ? ECS::Players::ArtOf(m_registry, player, item.m_structure) : item.m_structure;
         const bool site = building && building->state == components::BuildingState::UnderConstruction;
         const BuildingPose pose{artId, piece, item.m_x, item.m_y, ground, {team.r, team.g, team.b, 255},
                                 opacity, isFogged, site, gate && gate->open, m_animationMs};
-        if (!m_buildings.draw(renderer, m_camera, pose)) return false;
-        if (opacity == 0) return true;
+        if (!m_buildings.draw(renderer, m_camera, pose, m_camera.m_allowCache)) return false;
         m_targets.occlude([&](int x, int y) { return m_buildings.covers(x, y); }, opacity == 255, m_click);
         if (item.m_root == m_focus && m_tour.active()) m_tour.drawn(artId);
         if (m_buildings.covers(m_pick.x, m_pick.y)) m_picked = isFogged ? entt::null : item.m_root;
@@ -896,8 +899,38 @@ namespace Rendering
     Core::UnitControl m_control;
     bool m_isReady = false;
     std::vector<Item> m_items;
+    std::optional<PovProjection> m_previousCamera;
     pov_cliffs::Layer m_cliffs;
     Billboard m_object;
+#ifdef _WIN32
+    std::unique_ptr<pov_output::Output> m_output;
+    bool m_isDirect = false;
+
+    // Окно с флагом OpenGL нельзя смешивать с поверхностью SDL.
+    // При сбое меняем только окно, сохраняя юнита, ракурс и управление.
+    bool useSurface()
+    {
+      SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "POV: reverting to SDL surface: %s", SDL_GetError());
+      m_output.reset();
+      if (m_isDirect)
+      {
+        int x = 0, y = 0, w = 0, h = 0;
+        auto* old = m_window.get();
+        SDL_GetWindowPosition(old, &x, &y);
+        SDL_GetWindowSize(old, &w, &h);
+        const auto flags = SDL_GetWindowFlags(old);
+        auto* window = SDL_CreateWindow(SDL_GetWindowTitle(old), x, y, w, h,
+                                        SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+        if (!window) return false;
+        SDL_SetWindowMinimumSize(window, width / 2, height / 2);
+        m_window.reset(window);
+        SDL_ShowWindow(window);
+        if (flags & SDL_WINDOW_MAXIMIZED) SDL_MaximizeWindow(window);
+        m_isDirect = false;
+      }
+      return true;
+    }
+#endif
     Verify::PovTour m_tour;
     entt::entity m_lastFocus = entt::null;
     SDL_FPoint m_pick{-1, -1};
@@ -969,6 +1002,7 @@ namespace Rendering
     }
     float m_yaw = 0.0f;
     Uint64 m_lastDraw = 0;
+    bool m_isBackground = false;
 
     bool render(SDL_Renderer* renderer, Frame& frame, const ECS::Simulation& simulation, float alpha, float dt,
                 bool isRussian)
@@ -1068,6 +1102,9 @@ namespace Rendering
         orbit.m_elevation += maxTilt * m_cliffTilt * std::max(0.0f, 1.0f - manual / (2 * maxTilt));
       }
       camera.place(at, z, m_yaw + orbit.m_offset, orbit, grid, vision);
+      // Ракурс сравниваем с предыдущим кадром этого окна, а не соседней камеры.
+      camera.m_allowCache = m_previousCamera && m_previousCamera->isSameView(camera);
+      m_previousCamera.emplace(camera);
       drawSky(renderer, camera);
       drawTerrain(renderer, camera, grid, vision, m_items);
       entt::entity picked = entt::null;
@@ -1221,8 +1258,31 @@ namespace Rendering
     const auto index = static_cast<int>(m_views.size());
     const int x = area.x + area.w - initialWidth - 12 - (index / rows % columns) * (initialWidth + 12);
     const int y = area.y + 36 + (index % rows) * (initialHeight + 46);
-    view->m_window.reset(SDL_CreateWindow(title, x, y, initialWidth, initialHeight,
-                                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+    constexpr Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
+#ifdef _WIN32
+    const auto mode = pov_output::requested();
+    SDL_RendererInfo info{};
+    if (mode != pov_output::Mode::Surface && !view->m_tour.active() && !SDL_getenv("OPENAOK_POV_RECORD") &&
+        SDL_GetRendererInfo(m_mainWindow.GetSDLRenderer(), &info) == 0 && std::strcmp(info.name, "opengl") == 0)
+    {
+      const bool direct = mode == pov_output::Mode::Direct;
+      view->m_window.reset(SDL_CreateWindow(title, x, y, initialWidth, initialHeight,
+                                           direct ? flags | SDL_WINDOW_OPENGL : flags));
+      auto output = std::make_unique<pov_output::Output>();
+      if (view->m_window && output->init(m_mainWindow.GetSDLWindow(), view->m_window.get(), mode))
+      {
+        view->m_output = std::move(output);
+        view->m_isDirect = direct;
+      }
+      else
+      {
+        SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "POV: using SDL surface: %s", SDL_GetError());
+        view->m_window.reset();
+      }
+    }
+#endif
+    if (!view->m_window)
+      view->m_window.reset(SDL_CreateWindow(title, x, y, initialWidth, initialHeight, flags));
     if (!view->m_window) return reportError("SDL_CreateWindow");
     SDL_SetWindowMinimumSize(view->m_window.get(), width / 2, height / 2);
     SDL_ShowWindow(view->m_window.get());
@@ -1385,7 +1445,9 @@ namespace Rendering
     const bool isGameActive = focus == m_mainWindow.GetSDLWindow() ||
       std::any_of(m_views.begin(), m_views.end(), [focus](const auto& v) { return v->m_window.get() == focus; });
     const auto now = SDL_GetTicks64();
-    const auto interval = 1000 / framesPerSecond;
+    constexpr Uint64 interval = 1000 / framesPerSecond;
+    const auto backgroundDelay = interval * std::min<std::size_t>(m_views.size(), 6);
+    View* active = nullptr;
     for (std::size_t i = m_views.size(); i > 0; --i)
     {
       auto& view = *m_views[i - 1];
@@ -1396,16 +1458,78 @@ namespace Rendering
       }
       auto* window = view.m_window.get();
       const auto flags = SDL_GetWindowFlags(window);
+      view.m_isBackground = false;
+#ifdef _WIN32
+      if (view.m_output && view.m_output->hasPending())
+      {
+        auto& output = *view.m_output;
+        auto* surface = flags & SDL_WINDOW_MINIMIZED ? nullptr : SDL_GetWindowSurface(window);
+        const auto dest = surface ? contentRect(surface->w, surface->h) : SDL_Rect{};
+        SDL_Surface* pixels = nullptr;
+        // После изменения размера не показываем кадр с устаревшим разрешением.
+        if (surface && output.frontWidth() == resolutionFor(dest.w, Core::Profile::Current().m_povMaxWidth).m_width)
+          for (const auto& frame : m_frames)
+            if (frame->m_resolution.m_width == output.frontWidth()) pixels = frame->m_pixels.get();
+        bool ready = false;
+        if (!output.poll(pixels, ready) || (ready && !view.present(pixels, surface, dest)))
+        {
+          view.useSurface();
+        }
+        else if (output.isFull()) continue;
+      }
+#endif
       if (flags & SDL_WINDOW_MINIMIZED) continue;
       if (isGameActive != ((flags & SDL_WINDOW_ALWAYS_ON_TOP) != 0))
         SDL_SetWindowAlwaysOnTop(window, isGameActive ? SDL_TRUE : SDL_FALSE);
-      const auto delay = window == focus ? interval : interval * std::min<std::size_t>(m_views.size(), 6);
-      if (now - view.m_lastDraw < delay) continue;
+      if (window == focus) active = &view;
+      else view.m_isBackground = true;
+    }
+
+    // Если до срока остались считаные миллисекунды, пропуск целого кадра
+    // с VSync обходится дороже. Ждём только один раз и только при пустой
+    // очереди готовых окон. После пробуждения проверяем реальное время.
+    constexpr Uint64 maxWait = 5;
+    const auto isReady = [](const View& view, Uint64 delay, Uint64 waitLimit)
+    {
+      const auto elapsed = SDL_GetTicks64() - view.m_lastDraw;
+      if (elapsed >= delay) return true;
+      if (delay - elapsed > waitLimit) return false;
+      SDL_Delay(static_cast<Uint32>(delay - elapsed));
+      return SDL_GetTicks64() - view.m_lastDraw >= delay;
+    };
+    const auto render = [&](View& view)
+    {
       if (!drawView(view, simulation, alpha))
       {
         reportError("render");
         remove(view);
       }
+    };
+    if (m_views.empty()) return;
+    // С ростом очереди уменьшаем допустимую паузу. При управлении другим
+    // POV фоновая камера вообще не задерживает обработку ввода.
+    const auto backgroundWait = active ? 0 : std::max<Uint64>(1, maxWait / m_views.size());
+    if (active && isReady(*active, interval, m_views.size() == 1 ? maxWait : 0)) render(*active);
+
+    // Сначала самое давно ожидающее окно. За один проход рисуем хотя бы одно
+    // готовое фоновое окно, даже если активная камера исчерпала интервал.
+    const auto spacing = backgroundDelay / std::max<std::size_t>(1, m_views.size());
+    for (std::size_t drawn = 0; ; ++drawn)
+    {
+      View* oldest = nullptr;
+      for (const auto& v : m_views)
+        if (v->m_isBackground && (!oldest || v->m_lastDraw < oldest->m_lastDraw)) oldest = v.get();
+      if (!oldest) break;
+      // Задержку второй и последующих камер считаем на начало прохода.
+      // Иначе долгая отрисовка первой сама создаёт повод рисовать ещё одну.
+      if (drawn)
+      {
+        if (now - oldest->m_lastDraw < backgroundDelay + spacing ||
+            SDL_GetTicks64() - now >= interval) break;
+      }
+      else if (!isReady(*oldest, backgroundDelay, backgroundWait)) break;
+      oldest->m_isBackground = false;
+      render(*oldest);
     }
   }
 
@@ -1415,9 +1539,19 @@ namespace Rendering
     const auto elapsed = now - view.m_lastDraw;
     view.m_lastDraw = now;
     auto* renderer = m_mainWindow.GetSDLRenderer();
-    auto* surface = SDL_GetWindowSurface(view.m_window.get());
-    if (!surface) return false;
-    const auto dest = contentRect(surface->w, surface->h);
+    SDL_Surface* surface = nullptr;
+    int w = 0, h = 0;
+#ifdef _WIN32
+    if (view.m_isDirect) SDL_GL_GetDrawableSize(view.m_window.get(), &w, &h);
+    else
+#endif
+    {
+      surface = SDL_GetWindowSurface(view.m_window.get());
+      if (!surface) return false;
+      w = surface->w;
+      h = surface->h;
+    }
+    auto dest = contentRect(w, h);
     const auto size = resolutionFor(dest.w, Core::Profile::Current().m_povMaxWidth);
     auto it = std::find_if(m_frames.begin(), m_frames.end(), [&](const auto& frame)
     {
@@ -1433,9 +1567,25 @@ namespace Rendering
     auto* pixels = frame.m_pixels.get();
     auto* previous = SDL_GetRenderTarget(renderer);
     if (SDL_SetRenderTarget(renderer, frame.m_target.get()) != 0) return false;
-    const bool isOk = view.render(renderer, frame, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
-      SDL_RenderSetScale(renderer, 1.0f, 1.0f) == 0 &&
-      SDL_RenderReadPixels(renderer, nullptr, pixels->format->format, pixels->pixels, pixels->pitch) == 0;
+    bool isOk = view.render(renderer, frame, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
+      SDL_RenderSetScale(renderer, 1.0f, 1.0f) == 0;
+#ifdef _WIN32
+    if (isOk && view.m_output)
+    {
+      isOk = SDL_RenderFlush(renderer) == 0 && (view.m_isDirect ?
+        view.m_output->show(view.m_window.get(), dest, pixels->w, pixels->h, h) :
+        view.m_output->enqueue(pixels->w, pixels->h));
+      if (isOk) return SDL_SetRenderTarget(renderer, previous) == 0;
+      isOk = view.useSurface();
+      if (isOk && !surface)
+      {
+        surface = SDL_GetWindowSurface(view.m_window.get());
+        isOk = surface != nullptr;
+        if (isOk) dest = contentRect(surface->w, surface->h);
+      }
+    }
+#endif
+    isOk = isOk && SDL_RenderReadPixels(renderer, nullptr, pixels->format->format, pixels->pixels, pixels->pitch) == 0;
     if (SDL_SetRenderTarget(renderer, previous) != 0) return false;
     if (!isOk) return false;
     if (view.m_tour.active())
