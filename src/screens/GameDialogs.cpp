@@ -1,6 +1,7 @@
-#include "GameDialogs.h"
+﻿#include "GameDialogs.h"
 
 #include "Achievements.h"
+#include "PovSelector.h"
 #include "Screens.h"
 #include "Sin.h"
 #include "TechTree.h"
@@ -42,6 +43,7 @@ using namespace Screens;
 
 namespace {
 
+// Хранит состояние игровых диалогов, их элементов управления и действий игрока.
 struct Shared {
     Dialog dialog = Dialog::None;
     Outcome outcome = Outcome::None;
@@ -73,9 +75,9 @@ struct Shared {
     // on the chat line.
     bool hears[Core::kMaxPlayers] = {};
     TextField chat;
-    // The Options dialog: the screen size chosen, the three sliders and the
-    // three checks, applied only on OK.
+    // The Options dialog's pending choices, applied only on OK.
     int option_size = 1;
+    PovSelector m_pov;
     Slider music, sound, scroll;
     CheckBox taunts, one_click, two_button, no_selection_limit, production_queue;
     Slider top_bar, panel, text;   // the interface's sizes
@@ -269,7 +271,7 @@ struct OptionsLayout {
 OptionsLayout OptionsRects(const Theme& theme) {
     const int ox = theme.origin.x, oy = theme.origin.y;
     OptionsLayout l{};
-    for (int i = 0; i < 3; ++i) l.sizes[i] = SDL_Rect{ox + 250 + i * 130, oy + 82, 120, 28};
+    for (int i = 0; i < 3; ++i) l.sizes[i] = SDL_Rect{ox + 250 + i * 130, oy + 74, 120, 25};
     const int bottom = oy + kGameDialogParchmentH - 62;
     const int centre = ox + kGameDialogParchmentW / 2;
     l.ok = SDL_Rect{centre - 150, bottom, 140, 30};
@@ -284,6 +286,7 @@ void OpenOptions(int w, int h) {
     const int ox = theme.origin.x, oy = theme.origin.y;
     const auto& profile = Core::Profile::Current();
     s.option_size = profile.screen_width <= 800 ? 0 : profile.screen_width <= 1024 ? 1 : 2;
+    s.m_pov.open({ox + 250, oy + 104, 120, 25}, profile.m_povMaxWidth);
     s.music = Slider{SDL_Rect{ox + 250, oy + 135, 260, 22}, profile.music_volume, 10};
     s.sound = Slider{SDL_Rect{ox + 250, oy + 180, 260, 22}, profile.sound_volume, 10};
     s.scroll = Slider{SDL_Rect{ox + 250, oy + 225, 260, 22}, profile.scroll_speed, 10};
@@ -305,6 +308,7 @@ void DrawOptionsDialog(SDL_Renderer* r, int w, int h) {
     Shared& s = S();
     const OptionsLayout l = OptionsRects(theme);
     const SDL_Color ink = {0, 0, 0, 255};
+    s.m_pov.draw(r, theme, {s.mx, s.my, s.held});
     DrawText(r, Text::kGeorgia10B, l.label_right, l.sizes[0].y + 6, Get(9521), ink, ink,
              Align::Right, false);
     static const int kSizeNames[3] = {9522, 9523, 9524};
@@ -384,6 +388,7 @@ bool OptionsEventIn(const SDL_Event& e, int w, int h) {
                 Click();
             }
         }
+        if (s.m_pov.selectAt(e.button.x, e.button.y)) Click();
         if (Hit(l.ok, e.button.x, e.button.y)) {
             Click();
             auto& profile = Core::Profile::Current();
@@ -392,6 +397,7 @@ bool OptionsEventIn(const SDL_Event& e, int w, int h) {
             const bool resized = profile.screen_width != kW[s.option_size];
             profile.screen_width = kW[s.option_size];
             profile.screen_height = kH[s.option_size];
+            profile.m_povMaxWidth = s.m_pov.m_maxWidth;
             profile.music_volume = s.music.value;
             profile.sound_volume = s.sound.value;
             profile.scroll_speed = s.scroll.value;

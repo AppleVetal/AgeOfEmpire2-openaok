@@ -1,4 +1,4 @@
-#include "Profile.h"
+﻿#include "Profile.h"
 
 #include "hal/Platform.h"
 
@@ -33,6 +33,13 @@ Options Load() {
         if (key == "name") options.name = rest;
         else if (key == "screen_width") options.screen_width = value;
         else if (key == "screen_height") options.screen_height = value;
+        else if (key == "pov_max_width")
+        {
+          for (const int width : povWidths)
+          {
+            if (rest == std::to_string(width)) options.m_povMaxWidth = width;
+          }
+        }
         else if (key == "music_volume") options.music_volume = value;
         else if (key == "sound_volume") options.sound_volume = value;
         else if (key == "scroll_speed") options.scroll_speed = value;
@@ -79,6 +86,7 @@ void Save(const Options& options) {
     out << "name " << options.name << "\n"
         << "screen_width " << options.screen_width << "\n"
         << "screen_height " << options.screen_height << "\n"
+        << "pov_max_width " << options.m_povMaxWidth << "\n"
         << "music_volume " << options.music_volume << "\n"
         << "sound_volume " << options.sound_volume << "\n"
         << "scroll_speed " << options.scroll_speed << "\n"

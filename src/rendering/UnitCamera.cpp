@@ -16,6 +16,7 @@
 #include "TerrainRenderer.h"
 #include "Text.h"
 #include "core/FixedMath.h"
+#include "core/Profile.h"
 #include "core/UnitControl.h"
 #include "ecs/components/Selectable.h"
 #include "core/IsometricMath.h"
@@ -55,13 +56,19 @@ namespace Rendering
     constexpr int range = 22;
     constexpr int framesPerSecond = 30;
 
-    constexpr PovResolution resolutionFor(int contentWidth)
+    constexpr PovResolution resolutionFor(int contentWidth, int maxWidth)
     {
-      constexpr int hdWidth = 1280;
-      if (contentWidth <= width) return PovResolution{width};
-      if (contentWidth <= hdWidth) return PovResolution{hdWidth};
-      return PovResolution{1920};
+      for (const int candidate : Core::Profile::povWidths)
+      {
+        if (candidate >= contentWidth || candidate >= maxWidth) return PovResolution{candidate};
+      }
+      return PovResolution{Core::Profile::povWidths.back()};
     }
+
+    static_assert(resolutionFor(1920, 800).m_height == 450);
+    static_assert(resolutionFor(1920, 1280).m_height == 720);
+    static_assert(resolutionFor(1280, 1920).m_height == 720);
+    static_assert(resolutionFor(1281, 1920).m_height == 1080);
 
     constexpr SDL_Rect contentRect(int w, int h)
     {
@@ -1338,7 +1345,7 @@ namespace Rendering
     auto* surface = SDL_GetWindowSurface(view.m_window.get());
     if (!surface) return false;
     const auto dest = contentRect(surface->w, surface->h);
-    const auto size = resolutionFor(dest.w);
+    const auto size = resolutionFor(dest.w, Core::Profile::Current().m_povMaxWidth);
     auto it = std::find_if(m_frames.begin(), m_frames.end(), [&](const auto& frame)
     {
       return frame->m_resolution.m_width == size.m_width;
