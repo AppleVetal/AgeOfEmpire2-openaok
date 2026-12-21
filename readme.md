@@ -276,6 +276,12 @@ select one of your units and press **F8**. You can move the camera window
 to another monitor. It follows your selection and respects fog of war.
 For a group it follows the unit shown in the command panel.
 
+In the main menu or during a game (**F10** → **Options**), set
+**Max POV resolution** to 800×450, 1280×720 (default), or 1920×1080.
+Press **OK** to save the limit for all cameras. Each window fits its
+resolution to the visible 16:9 area while keeping the field of view
+fixed. Lower the limit to improve frame rates.
+
 **Shift+F8** opens one pinned window per selected unit and brings existing
 views to the front. Controls apply only to the unit in the active window.
 

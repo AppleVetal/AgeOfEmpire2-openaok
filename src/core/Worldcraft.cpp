@@ -96,6 +96,8 @@ namespace Core::worldcraft
       candidate.buttonIcon = integer(art, "button_command_icon", 0, 63);
       const auto words = read(root / ("strings." + language + ".json"));
       std::map<std::string, std::string> labels;
+      // Подпись настройки камеры не должна менять идентификатор игровых данных в сохранениях.
+      labels.emplace("pov_max_resolution", language == "ru" ? "Макс. разрешение POV" : "Max POV resolution");
       for (const auto* key : {"plant", "plant_help", "line", "area", "cancel", "cancel_help", "working", "growing", "choose_site",
           "raise_ground", "dig_ditch", "restore_ground", "dig_channel", "dig_lake", "earthwork_help", "line_shape", "area_shape",
           "earthwork_menu", "hill_height", "mountain_height", "high_mountain_height", "height_help",

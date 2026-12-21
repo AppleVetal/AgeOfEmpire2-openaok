@@ -24,6 +24,7 @@ namespace Rendering
     void close();
 
   private:
+    struct Frame;
     struct View;
     void open(entt::entity unit);
     void openSelection(const entt::registry& registry);
@@ -34,7 +35,6 @@ namespace Rendering
     HAL::Window& m_mainWindow;
     bool m_isRussian;
     std::vector<std::unique_ptr<View>> m_views;
-    std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> m_target{nullptr, SDL_DestroyTexture};
-    std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> m_pixels{nullptr, SDL_FreeSurface};
+    std::vector<std::unique_ptr<Frame>> m_frames;
   };
 }

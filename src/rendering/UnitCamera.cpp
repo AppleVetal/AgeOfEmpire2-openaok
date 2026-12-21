@@ -17,6 +17,7 @@
 #include "TerrainRenderer.h"
 #include "Text.h"
 #include "core/FixedMath.h"
+#include "core/Profile.h"
 #include "core/UnitControl.h"
 #include "ecs/components/Selectable.h"
 #include "core/IsometricMath.h"
@@ -47,14 +48,41 @@ namespace Rendering
   {
     namespace components = ECS::Components;
 
-    constexpr int width = PovProjection::width;
-    constexpr int height = PovProjection::height;
-    constexpr float focal = PovProjection::focal;
+    // Интерфейс, начальный размер окна и чувствительность обзора остаются в базовых координатах.
+    constexpr int width = PovResolution::baseWidth;
+    constexpr int height = PovResolution::baseHeight;
     constexpr float pixelsPerTile = 64.0f;
     constexpr float turn = 6.28318530718f;
     constexpr float headingStep = turn / 256.0f;
     constexpr int range = 22;
     constexpr int framesPerSecond = 30;
+
+    constexpr PovResolution resolutionFor(int contentWidth, int maxWidth)
+    {
+      for (const int candidate : Core::Profile::povWidths)
+      {
+        if (candidate >= contentWidth || candidate >= maxWidth) return PovResolution{candidate};
+      }
+      return PovResolution{Core::Profile::povWidths.back()};
+    }
+
+    static_assert(resolutionFor(1920, 800).m_height == 450);
+    static_assert(resolutionFor(1920, 1280).m_height == 720);
+    static_assert(resolutionFor(1280, 1920).m_height == 720);
+    static_assert(resolutionFor(1281, 1920).m_height == 1080);
+
+    constexpr SDL_Rect contentRect(int w, int h)
+    {
+      const int cw = static_cast<int>(std::min<int64_t>(w, (int64_t{h} * width + height / 2) / height));
+      const int ch = static_cast<int>(std::min<int64_t>(h, (int64_t{w} * height + width / 2) / width));
+      return {(w - cw) / 2, (h - ch) / 2, cw, ch};
+    }
+
+    // Между нажатием и следующим кадром размер окна может измениться.
+    constexpr SDL_Point framePoint(SDL_FPoint point, const PovResolution& resolution)
+    {
+      return {static_cast<int>(point.x * resolution.m_width), static_cast<int>(point.y * resolution.m_height)};
+    }
 
     Uint32 eventWindow(const SDL_Event& event)
     {
@@ -113,6 +141,8 @@ namespace Rendering
     // Проецирует местность и спрайты из координат карты в кадр наблюдения.
     struct Camera : PovProjection
     {
+      using PovProjection::PovProjection;
+
       int m_heading = 0;
       int m_terrainRange = range;
 
@@ -160,9 +190,9 @@ namespace Rendering
       {
         const float d = depth(x, y);
         const float drop = m_z - z;
-        const float scale = focal / std::max(0.1f, distance(x, y, z));
-        return {{width * 0.5f + side(x, y) * scale,
-                 height * 0.5f + (drop * m_cos - d * m_sin) * scale}, scale};
+        const float scale = m_resolution.m_focal / std::max(0.1f, distance(x, y, z));
+        return {{m_resolution.m_width * 0.5f + side(x, y) * scale,
+                 m_resolution.m_height * 0.5f + (drop * m_cos - d * m_sin) * scale}, scale};
       }
     };
 
@@ -191,12 +221,15 @@ namespace Rendering
       const SDL_Color blue{82, 136, 184, 255};
       const SDL_Color mist{204, 220, 218, 255};
       const SDL_Color dark{33, 45, 54, 255};
-      const float horizon = height * 0.5f - focal * camera.m_sin / std::max(0.3f, camera.m_cos);
-      const float top = std::min(0.0f, horizon - 160.0f);
+      const auto& size = camera.m_resolution;
+      const float right = static_cast<float>(size.m_width);
+      const float horizon = size.m_height * 0.5f - size.m_focal * camera.m_sin / std::max(0.3f, camera.m_cos);
+      const float top = std::min(0.0f, horizon - 160.0f * size.m_scale);
+      const float bottom = horizon + 130.0f * size.m_scale;
       const SDL_Vertex sky[] = {
-        {{0, top}, blue, {}}, {{width, top}, blue, {}},
-        {{0, horizon}, mist, {}}, {{width, horizon}, mist, {}},
-        {{0, horizon + 130}, dark, {}}, {{width, horizon + 130}, dark, {}}};
+        {{0, top}, blue, {}}, {{right, top}, blue, {}},
+        {{0, horizon}, mist, {}}, {{right, horizon}, mist, {}},
+        {{0, bottom}, dark, {}}, {{right, bottom}, dark, {}}};
       SDL_SetRenderDrawColor(renderer, dark.r, dark.g, dark.b, 255);
       SDL_RenderClear(renderer);
       constexpr int indices[] = {0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4};
@@ -367,7 +400,7 @@ namespace Rendering
         return false;
       }
 
-      bool draw(SDL_Renderer* renderer, const Projection& anchor, const Item& item, int player,
+      bool draw(SDL_Renderer* renderer, const PovResolution& size, const Projection& anchor, const Item& item, int player,
                 bool isFogged, bool isForeground, entt::entity& hit)
       {
         m_dest = {};
@@ -377,7 +410,8 @@ namespace Rendering
         const float scale = anchor.m_scale / pixelsPerTile;
         const SDL_FRect dest{anchor.m_point.x + bounds.x * scale, anchor.m_point.y + bounds.y * scale,
                              bounds.w * scale, bounds.h * scale};
-        if (dest.x >= width || dest.y >= height || dest.x + dest.w <= 0 || dest.y + dest.h <= 0) return true;
+        if (dest.x >= size.m_width || dest.y >= size.m_height || dest.x + dest.w <= 0 || dest.y + dest.h <= 0)
+          return true;
         SDL_Texture* texture = nullptr;
         SDL_Rect src{0, 0, bounds.w, bounds.h};
         SDL_RendererFlip flip = SDL_FLIP_NONE;
@@ -396,8 +430,10 @@ namespace Rendering
           src = art.On(rect);
           if (layer.m_isMirrored) flip = SDL_FLIP_HORIZONTAL;
         }
-        const bool isBlocking = isForeground && dest.x < width / 2 + 50 && dest.x + dest.w > width / 2 - 50 &&
-                                dest.y < height * 0.8f && dest.y + dest.h > height * 0.4f;
+        const float cx = size.m_width * 0.5f;
+        const float margin = 50 * size.m_scale;
+        const bool isBlocking = isForeground && dest.x < cx + margin && dest.x + dest.w > cx - margin &&
+                                dest.y < size.m_height * 0.8f && dest.y + dest.h > size.m_height * 0.4f;
         const Uint8 opacity = isBlocking ? 64 : distanceAlpha(item.m_depth);
 
         if (opacity) m_dest = dest;
@@ -407,8 +443,8 @@ namespace Rendering
         if (isFogged) SDL_SetTextureColorMod(texture, 255, 255, 255);
         if (opacity < 255) SDL_SetTextureAlphaMod(texture, 255);
         if (!isForeground && !isFogged && opacity > 0 &&
-            covers(static_cast<int>(std::floor((width / 2 - anchor.m_point.x) / scale)),
-                   static_cast<int>(std::floor((height / 2 - anchor.m_point.y) / scale))))
+            covers(static_cast<int>(std::floor((cx - anchor.m_point.x) / scale)),
+                   static_cast<int>(std::floor((size.m_height / 2 - anchor.m_point.y) / scale))))
           hit = item.m_root;
         return status == 0;
       }
@@ -454,7 +490,7 @@ namespace Rendering
       std::size_t m_page = 0;
       bool m_showHealth = false;
       bool m_alt = false;
-      SDL_Point m_click{-1, -1};
+      SDL_FPoint m_click{-1, -1};
       entt::entity m_clicked = entt::null;
 
       void clear()
@@ -468,9 +504,9 @@ namespace Rendering
 
       // Ближний непрозрачный объект перекрывает щелчок и метки дальних юнитов.
       template<class Covers>
-      void occlude(Covers covers, bool opaque)
+      void occlude(Covers covers, bool opaque, SDL_Point click)
       {
-        if (m_click.x >= 0 && covers(m_click.x, m_click.y)) m_clicked = entt::null;
+        if (click.x >= 0 && covers(click.x, click.y)) m_clicked = entt::null;
         if (!opaque) return;
         for (auto& mark : m_marks)
           for (int i = 0; i < 3; ++i)
@@ -512,7 +548,7 @@ namespace Rendering
         return result;
       }
 
-      void draw(SDL_Renderer* renderer, bool isRussian)
+      void draw(SDL_Renderer* renderer, bool isRussian, float scale)
       {
         m_marks.erase(std::remove_if(m_marks.begin(), m_marks.end(),
           [](const UnitMark& mark) { return mark.m_covered == 7; }), m_marks.end());
@@ -531,8 +567,8 @@ namespace Rendering
         }
         for (auto& mark : m_marks)
         {
-          const int x = std::clamp(mark.m_top.x, 23, width - 23);
-          const int y = std::clamp(mark.m_top.y - 10, 53, height - 36);
+          const int x = std::clamp(static_cast<int>(mark.m_top.x / scale), 23, width - 23);
+          const int y = std::clamp(static_cast<int>(mark.m_top.y / scale) - 10, 53, height - 36);
           if (m_showHealth)
           {
             SDL_Rect bar{x - 21, y, 42, 7};
@@ -576,6 +612,7 @@ namespace Rendering
       Uint64 m_animationMs;
       Targets& m_targets;
       int m_driverHeading;
+      SDL_Point m_click = framePoint(m_targets.m_click, m_camera.m_resolution);
 
       bool drawBuilding(SDL_Renderer* renderer, const Item& item, int player, float ground, const Projection& anchor,
                         bool isFogged, bool isForeground, entt::entity& hit) const
@@ -595,10 +632,12 @@ namespace Rendering
                                 opacity, isFogged, site, gate && gate->open, m_animationMs};
         if (!m_buildings.draw(renderer, m_camera, pose)) return false;
         if (opacity == 0) return true;
-        m_targets.occlude([&](int x, int y) { return m_buildings.covers(x, y); }, opacity == 255);
+        m_targets.occlude([&](int x, int y) { return m_buildings.covers(x, y); }, opacity == 255, m_click);
         if (item.m_root == m_focus && m_tour.active()) m_tour.drawn(artId);
         if (m_buildings.covers(m_pick.x, m_pick.y)) m_picked = isFogged ? entt::null : item.m_root;
-        if (!isForeground && m_buildings.covers(width / 2, height / 2)) hit = isFogged ? entt::null : item.m_root;
+        const auto& size = m_camera.m_resolution;
+        if (!isForeground && m_buildings.covers(size.m_width / 2, size.m_height / 2))
+          hit = isFogged ? entt::null : item.m_root;
 
         UnitOverlay overlay;
         if (isFogged || !overlay.resolve(m_registry, item.m_root, m_alpha)) return true;
@@ -795,7 +834,7 @@ namespace Rendering
           }
 
           entt::entity skip = entt::null;
-          if (!object.draw(renderer, projected, item, colour, isFogged, foreground,
+          if (!object.draw(renderer, m_camera.m_resolution, projected, item, colour, isFogged, foreground,
                            item.m_root == m_unit ? skip : hit)) return false;
           const auto& box = object.m_dest;
           if (box.w <= 0 || box.h <= 0) continue;
@@ -806,13 +845,13 @@ namespace Rendering
             return object.covers(static_cast<int>(std::floor((x - projected.m_point.x) * scale)),
                                  static_cast<int>(std::floor((y - projected.m_point.y) * scale)));
           };
-          m_targets.occlude(covers, !foreground);
+          m_targets.occlude(covers, !foreground, m_click);
           if (structure >= 0 || isFogged || !owner || owner->player_id == Core::PLAYER_GAIA ||
               m_registry.any_of<components::Dying, components::Corpse>(item.m_root)) continue;
           const auto* health = m_registry.try_get<components::Health>(item.m_root);
           if (!health || health->current_hp <= 0 || health->max_hp <= 0) continue;
           const bool ours = item.m_root != m_unit && canFollow(m_registry, item.m_root);
-          if (ours && m_targets.m_click.x >= 0 && covers(m_targets.m_click.x, m_targets.m_click.y))
+          if (ours && m_click.x >= 0 && covers(m_click.x, m_click.y))
             m_targets.m_clicked = item.m_root;
           const float dx = item.m_x - at.x, dy = item.m_y - at.y;
           const auto dir = m_camera.m_forward;
@@ -826,7 +865,31 @@ namespace Rendering
     };
   }
 
-  // Владеет только ресурсами дополнительного окна и хранит настройки наблюдения.
+  // Окна одного разрешения последовательно рисуют в общие буферы основного рендерера.
+  struct UnitCamera::Frame
+  {
+    const PovResolution m_resolution;
+    Texture m_target{nullptr, SDL_DestroyTexture};
+    std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> m_pixels{nullptr, SDL_FreeSurface};
+    BuildingSprites m_buildings;
+
+    explicit Frame(PovResolution resolution) : m_resolution(resolution)
+    {
+    }
+
+    bool create(SDL_Renderer* renderer)
+    {
+      constexpr auto format = SDL_PIXELFORMAT_ARGB8888;
+      const int w = m_resolution.m_width;
+      const int h = m_resolution.m_height;
+      m_target.reset(SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_TARGET, w, h));
+      if (!m_target) return false;
+      m_pixels.reset(SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, format));
+      return m_pixels && SDL_SetSurfaceBlendMode(m_pixels.get(), SDL_BLENDMODE_NONE) == 0;
+    }
+  };
+
+  // Владеет ресурсами дополнительного окна и хранит настройки наблюдения и ввода.
   struct UnitCamera::View
   {
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> m_window{nullptr, SDL_DestroyWindow};
@@ -835,10 +898,9 @@ namespace Rendering
     std::vector<Item> m_items;
     pov_cliffs::Layer m_cliffs;
     Billboard m_object;
-    BuildingSprites m_buildings;
     Verify::PovTour m_tour;
     entt::entity m_lastFocus = entt::null;
-    SDL_Point m_pick{-1, -1};
+    SDL_FPoint m_pick{-1, -1};
     entt::entity m_hit = entt::null;
     Orbit m_orbit;
     float m_cliffTilt = 0.0f;
@@ -908,8 +970,10 @@ namespace Rendering
     float m_yaw = 0.0f;
     Uint64 m_lastDraw = 0;
 
-    bool render(SDL_Renderer* renderer, const ECS::Simulation& simulation, float alpha, float dt, bool isRussian)
+    bool render(SDL_Renderer* renderer, Frame& frame, const ECS::Simulation& simulation, float alpha, float dt,
+                bool isRussian)
     {
+      const auto& size = frame.m_resolution;
       const auto& registry = simulation.GetRegistry();
       if (m_isPinned && !canFollow(registry, m_unit)) m_isPinned = false;
       const auto selected = m_isPinned ? m_unit : ECS::Selection::Commanded(registry, Core::LocalPlayer());
@@ -920,6 +984,7 @@ namespace Rendering
         m_isReady = false;
         SDL_SetRenderDrawColor(renderer, 27, 40, 51, 255);
         SDL_RenderClear(renderer);
+        if (SDL_RenderSetScale(renderer, size.m_scale, size.m_scale) != 0) return false;
         const std::string_view hint = isRussian ? "Выберите своего юнита в игре" : "Select your unit in the game";
         Text::Draw(renderer, Text::kGeorgia11B, (width - Text::Width(Text::kGeorgia11B, hint)) / 2,
                    height / 2 - 10, hint, {238, 224, 186, 255});
@@ -978,7 +1043,7 @@ namespace Rendering
         {
           const auto* owner = registry.try_get<components::Owner>(focus);
           const int art = owner ? ECS::Players::ArtOf(registry, owner->player_id, identity->unit_id) : identity->unit_id;
-          const auto dims = m_buildings.dimensions(art);
+          const auto dims = frame.m_buildings.dimensions(art);
           lift = dims.y * 0.46f;
           if (focus != m_lastFocus)
             m_orbit.m_distance = std::clamp(1.16f * dims.x + 0.72f * dims.y, 2.5f, 9.8f);
@@ -991,7 +1056,7 @@ namespace Rendering
       }
       m_lastFocus = focus;
       const float z = Ground::HeightPx(grid, at.x, at.y) / pixelsPerTile + lift;
-      Camera camera;
+      Camera camera{size};
       const auto* vision = ECS::Vision::MapOf(registry);
       const bool allowTilt = focus == entt::null && !m_orbit.m_overhead && !m_tour.active();
       auto orbit = m_orbit;
@@ -1006,9 +1071,10 @@ namespace Rendering
       drawSky(renderer, camera);
       drawTerrain(renderer, camera, grid, vision, m_items);
       entt::entity picked = entt::null;
-      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, m_buildings,
-                        m_pick, picked, focus, camera.depth(at.x, at.y), m_tour, m_tour.animationMs(m_lastDraw),
-                        m_targets, m_manualHeading ? static_cast<uint8_t>(std::lround(m_yaw / headingStep)) : -1};
+      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, frame.m_buildings,
+                        framePoint(m_pick, size), picked, focus, camera.depth(at.x, at.y), m_tour,
+                        m_tour.animationMs(m_lastDraw), m_targets,
+                        m_manualHeading ? static_cast<uint8_t>(std::lround(m_yaw / headingStep)) : -1};
       m_hit = entt::null;
       if (!scene.drawObjects(renderer, m_items, m_cliffs, m_object, m_hit)) return false;
       // Используем уже отобранные видимые скалы для следующего кадра этого окна.
@@ -1018,7 +1084,9 @@ namespace Rendering
         m_cliffTilt += (target - m_cliffTilt) * (1.0f - std::exp(-8.0f * std::min(dt, 0.1f)));
       }
       else m_cliffTilt = 0.0f;
-      m_targets.draw(renderer, isRussian);
+      // Масштаб SDL применяется только к интерфейсу после отрисовки сцены в полном разрешении.
+      if (SDL_RenderSetScale(renderer, size.m_scale, size.m_scale) != 0) return false;
+      m_targets.draw(renderer, isRussian, size.m_scale);
       if (m_targets.m_click.x >= 0)
       {
         m_targets.m_click = {-1, -1};
@@ -1067,17 +1135,10 @@ namespace Rendering
       return true;
     }
 
-    bool present(SDL_Surface* pixels) const
+    bool present(SDL_Surface* pixels, SDL_Surface* surface, SDL_Rect dest) const
     {
-      auto* surface = SDL_GetWindowSurface(m_window.get());
-      if (!surface) return false;
-      const float scale = std::min(static_cast<float>(surface->w) / width, static_cast<float>(surface->h) / height);
-      const int w = static_cast<int>(std::round(width * scale));
-      const int h = static_cast<int>(std::round(height * scale));
-      SDL_Rect dest{(surface->w - w) / 2, (surface->h - h) / 2, w, h};
-      return SDL_FillRect(surface, nullptr, 0) == 0 &&
-        SDL_BlitScaled(pixels, nullptr, surface, &dest) == 0 &&
-        SDL_UpdateWindowSurface(m_window.get()) == 0;
+      if ((dest.w != surface->w || dest.h != surface->h) && SDL_FillRect(surface, nullptr, 0) != 0) return false;
+      return SDL_BlitScaled(pixels, nullptr, surface, &dest) == 0 && SDL_UpdateWindowSurface(m_window.get()) == 0;
     }
   };
 
@@ -1102,6 +1163,7 @@ namespace Rendering
     view.m_control.release();
     const auto it = std::find_if(m_views.begin(), m_views.end(), [&](const auto& v) { return v.get() == &view; });
     if (it != m_views.end()) m_views.erase(it);
+    if (m_views.empty()) m_frames.clear();
   }
 
   void UnitCamera::reportError(const char* operation)
@@ -1275,27 +1337,24 @@ namespace Rendering
     {
       int w, h;
       SDL_GetWindowSize(view.m_window.get(), &w, &h);
-      const float scale = std::min(static_cast<float>(w) / width, static_cast<float>(h) / height);
-      if (scale > 0)
+      const auto area = contentRect(w, h);
+      const SDL_Point mouse{event.button.x, event.button.y};
+      if (!SDL_PointInRect(&mouse, &area)) return true;
+      const SDL_FPoint point{(mouse.x - area.x + 0.5f) / area.w, (mouse.y - area.y + 0.5f) / area.h};
+      if (event.button.button == SDL_BUTTON_MIDDLE) view.m_pick = point;
+      else
       {
-        const int x = static_cast<int>(std::floor((event.button.x - (w - width * scale) / 2) / scale));
-        const int y = static_cast<int>(std::floor((event.button.y - (h - height * scale) / 2) / scale));
-        if (x < 0 || x >= width || y < 0 || y >= height) return true;
-        if (event.button.button == SDL_BUTTON_MIDDLE) view.m_pick = {x, y};
-        else
+        if (view.m_targets.m_alt)
         {
-          const SDL_Point point{x, y};
-          if (view.m_targets.m_alt)
-          {
-            for (const auto& mark : view.m_targets.m_marks)
-              if (SDL_PointInRect(&point, &mark.m_badge))
-              {
-                view.selectUnit(simulation.GetRegistry(), mark.m_unit);
-                return true;
-              }
-          }
-          view.m_targets.m_click = point;
+          const auto hud = framePoint(point, PovResolution{width});
+          for (const auto& mark : view.m_targets.m_marks)
+            if (SDL_PointInRect(&hud, &mark.m_badge))
+            {
+              view.selectUnit(simulation.GetRegistry(), mark.m_unit);
+              return true;
+            }
         }
+        view.m_targets.m_click = point;
       }
     }
     return true;
@@ -1356,36 +1415,41 @@ namespace Rendering
     const auto elapsed = now - view.m_lastDraw;
     view.m_lastDraw = now;
     auto* renderer = m_mainWindow.GetSDLRenderer();
-    // Все окна используют одни и те же промежуточные буферы по очереди.
-    constexpr auto format = SDL_PIXELFORMAT_ARGB8888;
-    if (!m_target)
+    auto* surface = SDL_GetWindowSurface(view.m_window.get());
+    if (!surface) return false;
+    const auto dest = contentRect(surface->w, surface->h);
+    const auto size = resolutionFor(dest.w, Core::Profile::Current().m_povMaxWidth);
+    auto it = std::find_if(m_frames.begin(), m_frames.end(), [&](const auto& frame)
     {
-      m_target.reset(SDL_CreateTexture(renderer, format, SDL_TEXTUREACCESS_TARGET, width, height));
-      if (!m_target) return false;
-    }
-    if (!m_pixels)
+      return frame->m_resolution.m_width == size.m_width;
+    });
+    if (it == m_frames.end())
     {
-      m_pixels.reset(SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, format));
-      if (!m_pixels || SDL_SetSurfaceBlendMode(m_pixels.get(), SDL_BLENDMODE_NONE) != 0) return false;
+      auto frame = std::make_unique<Frame>(size);
+      if (!frame->create(renderer)) return false;
+      it = m_frames.insert(it, std::move(frame));
     }
+    auto& frame = **it;
+    auto* pixels = frame.m_pixels.get();
     auto* previous = SDL_GetRenderTarget(renderer);
-    if (SDL_SetRenderTarget(renderer, m_target.get()) != 0) return false;
-    const bool isOk = view.render(renderer, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
-      SDL_RenderReadPixels(renderer, nullptr, format, m_pixels->pixels, m_pixels->pitch) == 0;
+    if (SDL_SetRenderTarget(renderer, frame.m_target.get()) != 0) return false;
+    const bool isOk = view.render(renderer, frame, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
+      SDL_RenderSetScale(renderer, 1.0f, 1.0f) == 0 &&
+      SDL_RenderReadPixels(renderer, nullptr, pixels->format->format, pixels->pixels, pixels->pitch) == 0;
     if (SDL_SetRenderTarget(renderer, previous) != 0) return false;
     if (!isOk) return false;
     if (view.m_tour.active())
     {
-      if (!view.m_tour.capture(m_pixels.get())) return false;
+      if (!view.m_tour.capture(pixels)) return false;
       if (!view.m_tour.active()) view.m_orbit = Orbit{};
     }
     else if (view.m_isReady && SDL_getenv("OPENAOK_POV_RECORD"))
     {
       const auto& at = simulation.GetRegistry().get<components::Transform>(view.m_unit);
       const auto& targets = view.m_targets;
-      view.m_tour.record(m_pixels.get(), now, view.m_unit, position(at, alpha), view.m_yaw, view.m_orbit.m_offset,
+      view.m_tour.record(pixels, now, view.m_unit, position(at, alpha), view.m_yaw, view.m_orbit.m_offset,
                          targets.m_showHealth, targets.m_alt, targets.m_page, targets.m_choices.size());
     }
-    return view.present(m_pixels.get());
+    return view.present(pixels, surface, dest);
   }
 }

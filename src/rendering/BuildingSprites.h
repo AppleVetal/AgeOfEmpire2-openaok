@@ -5,17 +5,36 @@
 
 namespace Rendering
 {
+  // Сохраняет пропорции кадра и угол обзора при изменении числа пикселей.
+  struct PovResolution
+  {
+    static constexpr int baseWidth = 800;
+    static constexpr int baseHeight = 450;
+    int m_width;
+    int m_height;
+    float m_scale;
+    float m_focal;
+
+    constexpr explicit PovResolution(int width)
+      : m_width(width), m_height(width * baseHeight / baseWidth),
+        m_scale(static_cast<float>(width) / baseWidth), m_focal(406.0f * m_scale)
+    {
+    }
+  };
+
   // Переводит вершины ландшафта и построек в одну систему координат камеры.
   struct PovProjection
   {
-    static constexpr int width = 800;
-    static constexpr int height = 450;
-    static constexpr float focal = 406.0f;
+    const PovResolution m_resolution;
     SDL_FPoint m_eye{};
     SDL_FPoint m_forward{};
     float m_z = 0.0f;
     float m_sin = 0.0f;
     float m_cos = 1.0f;
+
+    constexpr explicit PovProjection(PovResolution resolution) : m_resolution(resolution)
+    {
+    }
 
     constexpr float depth(float x, float y) const
     {

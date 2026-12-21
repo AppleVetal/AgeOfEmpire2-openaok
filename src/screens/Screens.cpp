@@ -1,7 +1,8 @@
-#include "Screens.h"
+﻿#include "Screens.h"
 
 #include "Campaigns.h"
 #include "Multiplayer.h"
+#include "PovSelector.h"
 #include "Setup.h"
 #include "TechTree.h"
 #include "Widgets.h"
@@ -321,10 +322,12 @@ void MainMenuEvent(const SDL_Event& e) {
 // volumes and the scroll speed, and the mouse and garrisoning choices, kept
 // in the profile.
 
+// Хранит элементы настроек главного меню и выбор игрока до подтверждения.
 struct OptionsScreen {
     Theme theme;
     TextField name;
     Button sizes[3];
+    PovSelector m_pov;
     Slider music, sound, scroll;
     CheckBox taunts, one_click, two_button, widescreen, no_selection_limit, production_queue;
     Slider top_bar, panel, text;   // the interface's sizes, 100% to 200%
@@ -343,10 +346,11 @@ void OpenOptions() {
     o.name = TextField{SDL_Rect{300, 100, 260, 26}, profile.name, 32, true, Text::kGeorgia10B};
     static const int kSizeNames[3] = {9522, 9523, 9524};
     for (int i = 0; i < 3; ++i) {
-        o.sizes[i] = Button{SDL_Rect{300 + i * 140, 160, 130, 30}, Get(kSizeNames[i]),
+        o.sizes[i] = Button{SDL_Rect{300 + i * 140, 142, 130, 30}, Get(kSizeNames[i]),
                             Text::kGeorgia10B};
     }
     o.chosen_size = profile.screen_width <= 800 ? 0 : profile.screen_width <= 1024 ? 1 : 2;
+    o.m_pov.open({300, 181, 130, 30}, profile.m_povMaxWidth);
     o.music = Slider{SDL_Rect{300, 230, 260, 22}, profile.music_volume, 10};
     o.sound = Slider{SDL_Rect{300, 280, 260, 22}, profile.sound_volume, 10};
     o.scroll = Slider{SDL_Rect{300, 330, 260, 22}, profile.scroll_speed, 10};
@@ -371,7 +375,8 @@ void DrawOptions(SDL_Renderer* r) {
     DrawText(r, Text::kBlackletter28B, 400, 20, Get(9506), ink, ink, Align::Centre, false);
     DrawText(r, Text::kGeorgia10B, 280, 104, Get(9612), ink, ink, Align::Right, false);
     DrawTextField(r, theme, o.name);
-    DrawText(r, Text::kGeorgia10B, 280, 166, Get(9521), ink, ink, Align::Right, false);
+    DrawText(r, Text::kGeorgia10B, 280, o.sizes[0].rect.y + 6, Get(9521), ink, ink, Align::Right, false);
+    o.m_pov.draw(r, theme, {S().mx, S().my, S().held});
     for (int i = 0; i < 3; ++i) {
         State state = StateOf(o.sizes[i], S().mx, S().my, S().held);
         if (i == o.chosen_size && state == State::Normal) state = State::Selected;
@@ -441,6 +446,7 @@ void OptionsEvent(const SDL_Event& e) {
         for (int i = 0; i < 3; ++i) {
             if (Hit(o.sizes[i].rect, e.button.x, e.button.y)) { o.chosen_size = i; Click(); }
         }
+        if (o.m_pov.selectAt(e.button.x, e.button.y)) Click();
         if (Hit(o.ok.rect, e.button.x, e.button.y)) {
             Click();
             auto& profile = Core::Profile::Current();
@@ -449,6 +455,7 @@ void OptionsEvent(const SDL_Event& e) {
             static const int kH[3] = {600, 768, 1024};
             profile.screen_width = kW[o.chosen_size];
             profile.screen_height = kH[o.chosen_size];
+            profile.m_povMaxWidth = o.m_pov.m_maxWidth;
             profile.music_volume = o.music.value;
             profile.sound_volume = o.sound.value;
             profile.scroll_speed = o.scroll.value;

@@ -16,8 +16,6 @@ namespace Rendering
   namespace
   {
     using namespace building_models;
-    constexpr int width = PovProjection::width;
-    constexpr int height = PovProjection::height;
     constexpr float nearPlane = 0.16f;
 
     Uint32 rgb(int r, int g, int b)
@@ -98,10 +96,11 @@ namespace Rendering
         return {x + (b.x - x) * f, y + (b.y - y) * f, nearPlane, u + (b.u - u) * f, v + (b.v - v) * f};
       }
 
-      Sample project() const
+      constexpr Sample project(const PovResolution& resolution) const
       {
         const float inv = 1.0f / z;
-        return {width * 0.5f + x * PovProjection::focal * inv, height * 0.5f + y * PovProjection::focal * inv,
+        return {resolution.m_width * 0.5f + x * resolution.m_focal * inv,
+                resolution.m_height * 0.5f + y * resolution.m_focal * inv,
                 inv, u * 64 * inv, v * 64 * inv};
       }
     };
@@ -217,7 +216,7 @@ namespace Rendering
     }
   }
 
-  // Буфер одного спрайта переиспользуется между зданиями. Из окна в окно текстуры не передаются.
+  // Окна одного разрешения по очереди используют буфер спрайта и загруженные модели.
   struct BuildingSprites::Storage
   {
     std::unordered_map<int, std::shared_ptr<const LitModel>> m_models;
@@ -256,8 +255,10 @@ namespace Rendering
     }
 
     const Uint32* m_atlas = nullptr;
-    std::vector<Uint32> m_pixels = std::vector<Uint32>(width * height);
-    std::vector<float> m_depth = std::vector<float>(width * height);
+    int m_width = 0;
+    int m_height = 0;
+    std::vector<Uint32> m_pixels;
+    std::vector<float> m_depth;
     std::vector<SDL_FPoint> m_fire;
     std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> m_texture{nullptr, SDL_DestroyTexture};
     SDL_Rect m_bounds{};
@@ -295,11 +296,20 @@ namespace Rendering
       return m_models.emplace(key, std::move(loaded)).first->second.get();
     }
 
-    void clear()
+    void clear(const PovResolution& resolution)
     {
+      if (m_width != resolution.m_width || m_height != resolution.m_height)
+      {
+        m_width = resolution.m_width;
+        m_height = resolution.m_height;
+        m_pixels.assign(m_width * m_height, 0u);
+        m_depth.assign(m_width * m_height, 0.0f);
+        m_texture.reset();
+        m_bounds = {};
+      }
       for (int y = m_bounds.y; y < m_bounds.y + m_bounds.h; ++y)
       {
-        const int i = y * width + m_bounds.x;
+        const int i = y * m_width + m_bounds.x;
         std::fill_n(m_pixels.data() + i, m_bounds.w, 0u);
         std::fill_n(m_depth.data() + i, m_bounds.w, 0.0f);
       }
@@ -316,7 +326,7 @@ namespace Rendering
       const int red = stripe ? (team.r + 26) * light / 255 : light;
       const int green = stripe ? (team.g + 26) * light / 255 : light;
       const int blue = stripe ? (team.b + 26) * light / 255 : light;
-      scan(a, b, c, width, height, &m_bounds, [&](int index, float r, float s, float t)
+      scan(a, b, c, m_width, m_height, &m_bounds, [&](int index, float r, float s, float t)
       {
         if (shadow)
         {
@@ -366,14 +376,14 @@ namespace Rendering
       // Восстанавливаем локальные координаты только для видимой поверхности.
       for (int y = m_bounds.y; y < m_bounds.y + m_bounds.h; ++y)
       {
-        const float vertical = (y + 0.5f - height / 2) / PovProjection::focal;
+        const float vertical = (y + 0.5f - m_height / 2) / camera.m_resolution.m_focal;
         for (int x = m_bounds.x; x < m_bounds.x + m_bounds.w; ++x)
         {
-          const int i = y * width + x;
+          const int i = y * m_width + x;
           if (m_depth[i] <= 0) continue;
           const float distance = 1.0f / m_depth[i];
           const float d = distance * (camera.m_cos - vertical * camera.m_sin);
-          const float side = distance * (x + 0.5f - width / 2) / PovProjection::focal;
+          const float side = distance * (x + 0.5f - m_width / 2) / camera.m_resolution.m_focal;
           const float drop = distance * (camera.m_sin + vertical * camera.m_cos);
           const auto& f = camera.m_forward;
           const Point p{camera.m_eye.x - pose.m_x + f.x * d - f.y * side,
@@ -404,8 +414,9 @@ namespace Rendering
       auto prev = corners[2];
       for (const auto& p : corners)
       {
-        if ((p.z >= nearPlane) != (prev.z >= nearPlane)) screen[count++] = prev.intersect(p).project();
-        if (p.z >= nearPlane) screen[count++] = p.project();
+        if ((p.z >= nearPlane) != (prev.z >= nearPlane))
+          screen[count++] = prev.intersect(p).project(camera.m_resolution);
+        if (p.z >= nearPlane) screen[count++] = p.project(camera.m_resolution);
         prev = p;
       }
       for (int i = 2; i < count; ++i)
@@ -420,7 +431,7 @@ namespace Rendering
   {
     if (!m_data) m_data = std::make_unique<Storage>();
     auto& data = *m_data;
-    data.clear();
+    data.clear(camera.m_resolution);
     const auto* lit = data.model(pose);
     if (!lit) return false;
     const auto& model = lit->m_mesh;
@@ -450,7 +461,7 @@ namespace Rendering
     {
       const auto p = transform(camera, pose, {point, 0, 0});
       if (p.z < nearPlane) continue;
-      const auto projected = p.project();
+      const auto projected = p.project(camera.m_resolution);
       data.m_fire.push_back({projected.x, projected.y});
     }
 
@@ -458,16 +469,17 @@ namespace Rendering
     if (SDL_RectEmpty(&bounds)) return true;
     if (!data.m_texture)
     {
-      data.m_texture.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                           width, height));
-      if (!data.m_texture || SDL_SetTextureBlendMode(data.m_texture.get(), SDL_BLENDMODE_BLEND) != 0) return false;
+      decltype(data.m_texture) texture{SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING, data.m_width, data.m_height), SDL_DestroyTexture};
+      if (!texture || SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND) != 0) return false;
+      data.m_texture = std::move(texture);
     }
     auto* tex = data.m_texture.get();
-    const Uint32* pixels = data.m_pixels.data() + bounds.y * width + bounds.x;
+    const Uint32* pixels = data.m_pixels.data() + bounds.y * data.m_width + bounds.x;
     SDL_SetTextureAlphaMod(tex, pose.m_opacity);
     if (pose.m_isFogged) SDL_SetTextureColorMod(tex, 112, 119, 125);
     else SDL_SetTextureColorMod(tex, 255, 255, 255);
-    return SDL_UpdateTexture(tex, &bounds, pixels, width * sizeof(Uint32)) == 0 &&
+    return SDL_UpdateTexture(tex, &bounds, pixels, data.m_width * sizeof(Uint32)) == 0 &&
            SDL_RenderCopy(renderer, tex, &bounds, &bounds) == 0;
   }
 
@@ -483,7 +495,8 @@ namespace Rendering
 
   bool BuildingSprites::covers(int x, int y) const
   {
-    return m_data && x >= 0 && y >= 0 && x < width && y < height && m_data->m_depth[y * width + x] > 0;
+    return m_data && x >= 0 && y >= 0 && x < m_data->m_width && y < m_data->m_height &&
+           m_data->m_depth[y * m_data->m_width + x] > 0;
   }
 
   SDL_FPoint BuildingSprites::attachment(int index) const

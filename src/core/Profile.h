@@ -1,4 +1,5 @@
-#pragma once
+﻿#pragma once
+#include <array>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,10 @@ struct RecentGame {
 };
 constexpr size_t kRecentGames = 10;
 
+// Ширины кадров POV в порядке возрастания. Соотношение сторон всегда 16:9.
+inline constexpr std::array<int, 3> povWidths{800, 1280, 1920};
+
+// Хранит данные игрока, параметры игры, интерфейса и подключения.
 struct Options {
     std::string name;            // empty until the player picks one
     int screen_width = 1024;     // one of the three screen sizes
@@ -68,6 +73,7 @@ struct Options {
     // local network), and the games last joined by address, newest first.
     int connection = 1;
     std::vector<RecentGame> recent_games;
+    int m_povMaxWidth = povWidths[1];
 };
 
 // The sizes the Options screens offer, in percent.

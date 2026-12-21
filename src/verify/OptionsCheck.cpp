@@ -1,4 +1,4 @@
-#include "verify/Harness.h"
+﻿#include "verify/Harness.h"
 
 #include <SDL2/SDL.h>
 
@@ -17,6 +17,7 @@
 #include "ecs/components/Selectable.h"
 #include "rendering/EntityRenderer.h"
 #include "rendering/Renderer.h"
+#include "screens/PovSelector.h"
 
 namespace Verify {
 
@@ -24,6 +25,18 @@ namespace {
 
 constexpr int kFrameW = 1024;
 constexpr int kFrameH = 768;
+
+bool checkPovSelector()
+{
+  const Core::Profile::Options defaults;
+  Screens::PovSelector selector;
+  selector.open({0, 0, 120, 28}, defaults.m_povMaxWidth);
+  if (selector.m_maxWidth != 1280) return false;
+  if (!selector.selectAt(60, 14) || selector.m_maxWidth != 800) return false;
+  if (!selector.selectAt(320, 14) || selector.m_maxWidth != 1920) return false;
+  if (selector.selectAt(125, 14) || selector.m_maxWidth != 1920) return false;
+  return selector.selectAt(190, 14) && selector.m_maxWidth == 1280;
+}
 
 // A left click at the middle of the frame, over open ground beside the
 // villager, with the Options' mouse interface `two_button`: how many move
@@ -74,6 +87,7 @@ bool CheckOptions() {
     const char* verdict = nullptr;
     auto& profile = Core::Profile::Current();
     const Core::Profile::Options was = profile;
+    if (!checkPovSelector()) verdict = "incorrect POV resolution default or selection";
 
     const float slow = Input::PanPerSecond(0), middle = Input::PanPerSecond(5), fast = Input::PanPerSecond(10);
     if (std::fabs(middle - 800.0f) > 0.5f || std::fabs(slow - 200.0f) > 0.5f || std::fabs(fast - 3200.0f) > 0.5f) {
