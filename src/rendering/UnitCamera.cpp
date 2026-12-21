@@ -13,6 +13,7 @@
 #include "EntityRenderer.h"
 #include "Ground.h"
 #include "Messages.h"
+#include "PovCliffs.h"
 #include "TerrainRenderer.h"
 #include "Text.h"
 #include "core/FixedMath.h"
@@ -660,10 +661,47 @@ namespace Rendering
         return ok;
       }
 
-      bool drawObjects(SDL_Renderer* renderer, std::vector<Item>& items, Billboard& object,
-                       entt::entity& hit) const
+      bool drawCliffs(SDL_Renderer* renderer, pov_cliffs::Layer& layer) const
+      {
+        auto& cliffs = layer.m_pieces;
+        // При взгляде вдоль нормали к обрыву глубины соседних секций совпадают.
+        // Ближняя к камере секция должна закрывать дальнюю и на таком стыке.
+        std::sort(cliffs.begin(), cliffs.end(), [](const auto& a, const auto& b)
+        {
+          return a.m_distanceSquared > b.m_distanceSquared;
+        });
+        const auto* vision = ECS::Vision::MapOf(m_registry);
+        const auto player = Core::LocalPlayer();
+        auto project = [&](SDL_FPoint p, float rise, SDL_Color color)
+        {
+          const int x = static_cast<int>(std::floor(p.x + 0.5f));
+          const int y = static_cast<int>(std::floor(p.y + 0.5f));
+          const float ground = Ground::HeightPx(m_grid, p.x, p.y) / pixelsPerTile;
+          const float depth = m_camera.depth(p.x, p.y);
+          const auto opacity = distanceAlpha(depth - (m_camera.m_terrainRange - range));
+          color.a = static_cast<Uint8>(color.a * opacity / 255);
+          if (!ECS::Vision::Visible(vision, player, x, y))
+          {
+            if (!ECS::Vision::Explored(vision, player, x, y)) color.a = 0;
+            color.r = static_cast<Uint8>(color.r * 0.43f);
+            color.g = static_cast<Uint8>(color.g * 0.43f);
+            color.b = static_cast<Uint8>(color.b * 0.43f);
+          }
+          const float z = ground + rise;
+          return pov_cliffs::Vertex{{m_camera.project(p.x, p.y, z).m_point, color, {}},
+                                    m_camera.distance(p.x, p.y, z)};
+        };
+        for (const auto& cliff : cliffs)
+          if (!pov_cliffs::draw(renderer, layer, cliff, project)) return false;
+        return true;
+      }
+
+      bool drawObjects(SDL_Renderer* renderer, std::vector<Item>& items, pov_cliffs::Layer& cliffLayer,
+                       Billboard& object, entt::entity& hit) const
       {
         items.clear();
+        auto& cliffs = cliffLayer.m_pieces;
+        cliffs.clear();
         m_targets.m_marks.clear();
         m_targets.m_clicked = entt::null;
         const auto player = Core::LocalPlayer();
@@ -699,6 +737,21 @@ namespace Rendering
           const bool isBuilding = rules && Core::Rules::IsBuilding(*rules);
           if (!sprite && (!isBuilding || rules->stack_unit >= 0 || rules->cls == 11 ||
               rules->cls == 51 || rules->cls == 54 || (rules->head_unit >= 0 && !rules->annex_count))) return;
+          if (sprite && rules && rules->cls == pov_cliffs::unitClass)
+          {
+            const auto* piece = Core::Cliffs::PieceDrawn(id, sprite->slp_frame);
+            if (!piece) return;
+            const float depth = m_camera.depth(at.x, at.y);
+            const float side = m_camera.side(at.x, at.y);
+            const float drop = m_camera.m_z - Ground::HeightPx(m_grid, at.x, at.y) / pixelsPerTile;
+            const float dist = depth * m_camera.m_cos + drop * m_camera.m_sin;
+            // При близком обзоре центр секции может быть за камерой, а край ещё виден.
+            if (dist < -2.5f || depth > m_camera.m_terrainRange + 2.5f || std::abs(side) > dist + 4.0f ||
+                std::abs(drop * m_camera.m_cos - depth * m_camera.m_sin) > dist * 0.56f + 4.0f) return;
+            cliffs.push_back({piece, at, depth * depth + side * side,
+                              static_cast<uint32_t>(sprite->slp_id), sprite->slp_frame});
+            return;
+          }
           if (sprite && !isBuilding && !memory && entity != m_unit && EntityRenderer::OnGround(sprite->slp_id)) return;
           float ox = 0, oy = 0;
           if (isBuilding && !memory) EntityRenderer::ArtOffset(m_registry, root, ox, oy);
@@ -713,6 +766,7 @@ namespace Rendering
           const int py = static_cast<int>(std::lround((dx + dy) * Core::IsometricMath::TILE_HEIGHT / 2));
           items.push_back({depth, x, y, entity, sprite ? sprite->sort_bias : 0, root, px, py, isBuilding ? id : -1});
         });
+        if (!cliffs.empty() && !drawCliffs(renderer, cliffLayer)) return false;
         std::sort(items.begin(), items.end(), farther);
         const auto at = position(m_registry.get<components::Transform>(m_unit), m_alpha);
         const float subjectDepth = m_camera.depth(at.x, at.y);
@@ -842,12 +896,14 @@ namespace Rendering
     Core::UnitControl m_control;
     bool m_isReady = false;
     std::vector<Item> m_items;
+    pov_cliffs::Layer m_cliffs;
     Billboard m_object;
     Verify::PovTour m_tour;
     entt::entity m_lastFocus = entt::null;
     SDL_FPoint m_pick{-1, -1};
     entt::entity m_hit = entt::null;
     Orbit m_orbit;
+    float m_cliffTilt = 0.0f;
     entt::entity m_unit = entt::null;
     bool m_isPinned = false;
     bool m_anchorBuildings = true;
@@ -946,6 +1002,7 @@ namespace Rendering
         m_isReady = true;
         m_unit = selected;
         m_yaw = desired;
+        m_cliffTilt = 0.0f;
         m_orbit.m_offset = 0.0f;
         m_orbit.m_focus = entt::null;
         m_pick = {-1, -1};
@@ -1001,7 +1058,16 @@ namespace Rendering
       const float z = Ground::HeightPx(grid, at.x, at.y) / pixelsPerTile + lift;
       Camera camera{size};
       const auto* vision = ECS::Vision::MapOf(registry);
-      camera.place(at, z, m_yaw + m_orbit.m_offset, m_orbit, grid, vision);
+      const bool allowTilt = focus == entt::null && !m_orbit.m_overhead && !m_tour.active();
+      auto orbit = m_orbit;
+      // Поправку применяем только к этому кадру. Ручной угол и режим сверху сохраняются.
+      if (allowTilt)
+      {
+        constexpr float maxTilt = turn * 20.0f / 360.0f;
+        const float manual = std::max(0.0f, orbit.m_elevation - Orbit{}.m_elevation);
+        orbit.m_elevation += maxTilt * m_cliffTilt * std::max(0.0f, 1.0f - manual / (2 * maxTilt));
+      }
+      camera.place(at, z, m_yaw + orbit.m_offset, orbit, grid, vision);
       drawSky(renderer, camera);
       drawTerrain(renderer, camera, grid, vision, m_items);
       entt::entity picked = entt::null;
@@ -1010,7 +1076,14 @@ namespace Rendering
                         m_tour.animationMs(m_lastDraw), m_targets,
                         m_manualHeading ? static_cast<uint8_t>(std::lround(m_yaw / headingStep)) : -1};
       m_hit = entt::null;
-      if (!scene.drawObjects(renderer, m_items, m_object, m_hit)) return false;
+      if (!scene.drawObjects(renderer, m_items, m_cliffs, m_object, m_hit)) return false;
+      // Используем уже отобранные видимые скалы для следующего кадра этого окна.
+      if (allowTilt)
+      {
+        const float target = pov_cliffs::approach(m_cliffs.m_pieces, at, camera.m_forward);
+        m_cliffTilt += (target - m_cliffTilt) * (1.0f - std::exp(-8.0f * std::min(dt, 0.1f)));
+      }
+      else m_cliffTilt = 0.0f;
       // Масштаб SDL применяется только к интерфейсу после отрисовки сцены в полном разрешении.
       if (SDL_RenderSetScale(renderer, size.m_scale, size.m_scale) != 0) return false;
       m_targets.draw(renderer, isRussian, size.m_scale);
