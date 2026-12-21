@@ -36,6 +36,14 @@ namespace Rendering
     {
     }
 
+    constexpr bool isSameView(const PovProjection& other) const
+    {
+      return m_resolution.m_width == other.m_resolution.m_width &&
+        m_eye.x == other.m_eye.x && m_eye.y == other.m_eye.y && m_z == other.m_z &&
+        m_forward.x == other.m_forward.x && m_forward.y == other.m_forward.y &&
+        m_sin == other.m_sin && m_cos == other.m_cos;
+    }
+
     constexpr float depth(float x, float y) const
     {
       return (x - m_eye.x) * m_forward.x + (y - m_eye.y) * m_forward.y;
@@ -73,7 +81,7 @@ namespace Rendering
     BuildingSprites();
     ~BuildingSprites();
 
-    bool draw(SDL_Renderer* renderer, const PovProjection& camera, const BuildingPose& pose);
+    bool draw(SDL_Renderer* renderer, const PovProjection& camera, const BuildingPose& pose, bool allowCache = true);
     SDL_FPoint dimensions(int id);
     bool covers(int x, int y) const;
     SDL_FPoint attachment(int index) const;
