@@ -289,8 +289,11 @@ views to the front. Controls apply only to the unit in the active window.
   steer smoothly. Release the keys to stop moving.
 - Aim at a target and press **E** when an action prompt appears.
   **Space** cancels the current order.
-- Right-drag to look around without steering. Right-click to reset the
-  view and scroll to change distance.
+- Press **V** for first-person view. Press it again to restore the
+  previous view in that window.
+- Right-drag to look around without steering. Right-click to face forward
+  in first person or reset the external camera. Scroll to change the
+  external camera distance.
 - Left-click one of your units or hold **Alt** and press its **1–9**
   label. **Alt+0** cycles through pages.
 - **Tab** and **Shift+Tab** select the nearest and farthest visible units

@@ -21,6 +21,7 @@
 #include "Text.h"
 #include "core/FixedMath.h"
 #include "core/UnitControl.h"
+#include "ecs/components/Animation.h"
 #include "ecs/components/Selectable.h"
 #include "core/IsometricMath.h"
 #include "ecs/components/PartOf.h"
@@ -123,12 +124,29 @@ namespace Rendering
               prev.y.ToFloat() + (now.y.ToFloat() - prev.y.ToFloat()) * alpha};
     }
 
-    // Хранит положение камеры относительно направления взгляда юнита.
-    struct Orbit
+    // Высоту глаз оцениваем по первому кадру покоя, чтобы шаги не раскачивали камеру.
+    float eyeHeight(const entt::registry& registry, entt::entity unit, const components::Sprite& sprite)
+    {
+      const auto* animation = registry.try_get<components::Animation>(unit);
+      const int id = animation ? animation->slp[static_cast<int>(components::AnimState::Idle)] : sprite.slp_id;
+      const auto* atlas = id >= 0 ? HAL::GraphicCache::Get().GetAtlas(static_cast<uint32_t>(id)) : nullptr;
+      // У составных спрайтов может не быть собственного кадра. Ограничиваем высоту и для высоких мачт.
+      const float top = atlas && !atlas->frames.empty() ? atlas->frames.front().hotspot_y : 0;
+      return std::clamp(top * 0.88f, 24.0f, 72.0f) / pixelsPerTile;
+    }
+
+    // Хранит поворот относительно курса и вертикальный угол обзора.
+    struct Look
     {
       float m_offset = 0.0f;
+      float m_elevation = 0.0f;
+    };
+
+    // Хранит положение внешней камеры относительно юнита или здания.
+    struct Orbit
+    {
+      Look m_look{0.0f, 0.5105f};
       float m_distance = 4.2f;
-      float m_elevation = 0.5105f;
       bool m_overhead = false;
       entt::entity m_focus = entt::null;
     };
@@ -143,22 +161,34 @@ namespace Rendering
     // Проецирует местность и спрайты из координат карты в кадр наблюдения.
     struct Camera : PovProjection
     {
-      using PovProjection::PovProjection;
-
       int m_heading = 0;
       int m_terrainRange = range;
       bool m_allowCache = false;
+      bool m_isFirstPerson = false;
 
-      void place(SDL_FPoint at, float z, float yaw, const Orbit& orbit, const Physics::Grid& grid,
-                 const ECS::Vision::Map* vision)
+      Camera(PovResolution size, float yaw) : PovProjection(size)
       {
         // Нулевое направление игры (юг) совпадает с диагональю (+x, +y).
         m_forward = {std::cos(yaw + turn / 8), std::sin(yaw + turn / 8)};
         m_heading = static_cast<int>(std::lround(yaw / headingStep));
+      }
+
+      void placeAtEyes(SDL_FPoint at, float z, float pitch)
+      {
+        m_isFirstPerson = true;
+        m_eye = at;
+        m_z = z;
+        m_sin = std::sin(pitch);
+        m_cos = std::cos(pitch);
+      }
+
+      void place(SDL_FPoint at, float z, const Orbit& orbit, const Physics::Grid& grid,
+                 const ECS::Vision::Map* vision)
+      {
         const bool inspect = orbit.m_focus != entt::null;
         const float offset = inspect ? 0.0f : 0.195f;
         const float maxAngle = turn * 0.25f + offset;
-        const float angle = orbit.m_overhead ? maxAngle : std::min(orbit.m_elevation, maxAngle);
+        const float angle = orbit.m_overhead ? maxAngle : std::min(orbit.m_look.m_elevation, maxAngle);
         const float lift = std::clamp((angle - 0.51f) / 1.06f, 0.0f, 1.0f);
         const float radius = orbit.m_distance * ((inspect ? 1.68f : 1.146f) + (inspect ? 0.57f : 1.7f) * lift * lift);
         const float distance = radius * std::cos(angle);
@@ -211,6 +241,7 @@ namespace Rendering
       int m_dx = 0;
       int m_dy = 0;
       int m_structure = -1;
+      bool m_enableSmoothing = false;
     };
 
     constexpr Uint8 distanceAlpha(float depth)
@@ -285,6 +316,9 @@ namespace Rendering
       items.clear();
       const int cx = static_cast<int>(std::round(camera.m_eye.x));
       const int cy = static_cast<int>(std::round(camera.m_eye.y));
+      // При взгляде с уровня глаз видимый край клетки может оказаться перед камерой, а центр позади неё.
+      const float halfDepth = 0.5f * (std::abs(camera.m_forward.x) + std::abs(camera.m_forward.y)) * camera.m_cos;
+      const float nearLimit = camera.m_isFirstPerson && camera.m_sin >= 0.0f ? 0.1f - halfDepth : 0.1f;
       for (int y = std::max(0, cy - camera.m_terrainRange); y <= std::min(grid.GetHeight() - 1, cy + camera.m_terrainRange); ++y)
       {
         for (int x = std::max(0, cx - camera.m_terrainRange); x <= std::min(grid.GetWidth() - 1, cx + camera.m_terrainRange); ++x)
@@ -293,7 +327,7 @@ namespace Rendering
           if (d > camera.m_terrainRange || !ECS::Vision::Explored(vision, Core::LocalPlayer(), x, y)) continue;
           const float drop = camera.m_z - Ground::HeightPx(grid, x, y) / pixelsPerTile;
           const float dist = d * camera.m_cos + drop * camera.m_sin;
-          if (dist < 0.1f || std::abs(camera.side(x, y)) > dist + 2.0f ||
+          if (dist < nearLimit || std::abs(camera.side(x, y)) > dist + 2.0f ||
               std::abs(drop * camera.m_cos - d * camera.m_sin) > dist * 0.56f + 2.0f) continue;
 
           items.push_back({d, static_cast<float>(x), static_cast<float>(y)});
@@ -439,12 +473,25 @@ namespace Rendering
                                 dest.y < size.m_height * 0.8f && dest.y + dest.h > size.m_height * 0.4f;
         const Uint8 opacity = isBlocking ? 64 : distanceAlpha(item.m_depth);
 
+        // Атлас общий с картой. Выполняем отложенные команды SDL до каждой смены фильтра.
+        SDL_ScaleMode previousMode = SDL_ScaleModeNearest;
+        const bool needSmoothing = item.m_enableSmoothing && scale > 1.0f;
+        if (needSmoothing && SDL_GetTextureScaleMode(texture, &previousMode) != 0) return false;
+        const bool needFilterChange = needSmoothing && previousMode != SDL_ScaleModeLinear;
+        if (needFilterChange && (SDL_RenderFlush(renderer) != 0 ||
+            SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear) != 0)) return false;
+
         if (opacity) m_dest = dest;
         if (opacity < 255) SDL_SetTextureAlphaMod(texture, opacity);
         if (isFogged) SDL_SetTextureColorMod(texture, 112, 119, 125);
         const int status = SDL_RenderCopyExF(renderer, texture, &src, &dest, 0.0, nullptr, flip);
         if (isFogged) SDL_SetTextureColorMod(texture, 255, 255, 255);
         if (opacity < 255) SDL_SetTextureAlphaMod(texture, 255);
+        if (needFilterChange)
+        {
+          const int flushStatus = SDL_RenderFlush(renderer);
+          if (SDL_SetTextureScaleMode(texture, previousMode) != 0 || flushStatus != 0) return false;
+        }
         if (!isForeground && !isFogged && opacity > 0 &&
             covers(static_cast<int>(std::floor((cx - anchor.m_point.x) / scale)),
                    static_cast<int>(std::floor((size.m_height / 2 - anchor.m_point.y) / scale))))
@@ -712,6 +759,7 @@ namespace Rendering
         const auto view = m_registry.view<const components::Transform>();
         view.each([&](entt::entity entity, const auto& transform)
         {
+          if (m_camera.m_isFirstPerson && entity == m_unit) return;
           const auto* sprite = m_registry.try_get<components::Sprite>(entity);
           if (sprite && sprite->is_shadow) return;
           if (!sprite && (!m_anchorBuildings || !m_registry.all_of<components::Identity>(entity) ||
@@ -767,7 +815,10 @@ namespace Rendering
           const float dx = at.x - origin.x, dy = at.y - origin.y;
           const int px = static_cast<int>(std::lround((dx - dy) * Core::IsometricMath::TILE_WIDTH / 2));
           const int py = static_cast<int>(std::lround((dx + dy) * Core::IsometricMath::TILE_HEIGHT / 2));
-          items.push_back({depth, x, y, entity, sprite ? sprite->sort_bias : 0, root, px, py, isBuilding ? id : -1});
+          const bool enableSmoothing = m_camera.m_isFirstPerson && !isBuilding && !memory &&
+                                       m_registry.all_of<components::Animation>(entity);
+          items.push_back({depth, x, y, entity, sprite ? sprite->sort_bias : 0, root, px, py,
+                           isBuilding ? id : -1, enableSmoothing});
         });
         if (!cliffs.empty() && !drawCliffs(renderer, cliffLayer)) return false;
         std::sort(items.begin(), items.end(), farther);
@@ -936,6 +987,7 @@ namespace Rendering
     SDL_FPoint m_pick{-1, -1};
     entt::entity m_hit = entt::null;
     Orbit m_orbit;
+    std::optional<Look> m_firstPerson;
     float m_cliffTilt = 0.0f;
     entt::entity m_unit = entt::null;
     bool m_isPinned = false;
@@ -943,11 +995,31 @@ namespace Rendering
     Targets m_targets;
     bool m_isLooking = false;
     SDL_Point m_dragStart{};
-    float m_startOffset = 0;
-    float m_startElevation = 0;
+    Look m_startLook;
     Uint32 m_lookStartMs = 0;
     bool m_manualHeading = false;
     uint8_t m_lastHeading = 0;
+
+    Look& look()
+    {
+      return m_firstPerson ? *m_firstPerson : m_orbit.m_look;
+    }
+
+    void changeView(SDL_Scancode key)
+    {
+      if (m_tour.active()) return;
+      m_isLooking = false;
+      m_pick = {-1, -1};
+      m_hit = entt::null;
+      m_targets.clear();
+      if (key == SDL_SCANCODE_T)
+      {
+        m_orbit.m_overhead = m_firstPerson || !m_orbit.m_overhead;
+        m_firstPerson.reset();
+      }
+      else if (m_firstPerson) m_firstPerson.reset();
+      else m_firstPerson.emplace();
+    }
 
     bool lookAt(int x, int y)
     {
@@ -959,10 +1031,21 @@ namespace Rendering
       const float scale = std::min(float(w) / width, float(h) / height);
       if (scale <= 0) return false;
       // Смещение от места нажатия устойчиво к потере промежуточных событий SDL.
-      m_orbit.m_offset = std::remainder(m_startOffset - dx * 0.00625f / scale, turn);
-      const float limit = turn * 0.25f + (m_orbit.m_focus == entt::null ? 0.195f : 0.0f);
-      if (!m_orbit.m_overhead)
-        m_orbit.m_elevation = std::clamp(m_startElevation + dy * 0.003125f / scale, 0.22f, limit);
+      auto& angles = look();
+      // Из глаз поворачиваем взгляд вслед за мышью, снаружи перемещаем камеру по орбите.
+      const float yaw = dx * 0.00625f / scale;
+      angles.m_offset = std::remainder(m_startLook.m_offset + (m_firstPerson ? yaw : -yaw), turn);
+      const float elevation = m_startLook.m_elevation + dy * 0.003125f / scale;
+      if (m_firstPerson)
+      {
+        constexpr float limit = turn / 6;
+        angles.m_elevation = std::clamp(elevation, -limit, limit);
+      }
+      else if (!m_orbit.m_overhead)
+      {
+        const float limit = turn * 0.25f + (m_orbit.m_focus == entt::null ? 0.195f : 0.0f);
+        angles.m_elevation = std::clamp(elevation, 0.22f, limit);
+      }
       return true;
     }
 
@@ -1037,7 +1120,8 @@ namespace Rendering
         m_unit = selected;
         m_yaw = desired;
         m_cliffTilt = 0.0f;
-        m_orbit.m_offset = 0.0f;
+        m_orbit.m_look.m_offset = 0.0f;
+        if (m_firstPerson) m_firstPerson.emplace();
         m_orbit.m_focus = entt::null;
         m_pick = {-1, -1};
       }
@@ -1051,19 +1135,20 @@ namespace Rendering
       }
       else if (sprite.heading != m_lastHeading) m_manualHeading = false;
       m_lastHeading = sprite.heading;
-      if (!m_manualHeading && m_orbit.m_focus == entt::null)
+      if (!m_manualHeading && (m_firstPerson || m_orbit.m_focus == entt::null))
         m_yaw = std::remainder(m_yaw + std::remainder(desired - m_yaw, turn) * (1 - std::exp(-8 * dt)), turn);
       const auto& grid = Ground::SeenGrid(simulation);
-      auto& focus = m_orbit.m_focus;
-      if (focus != entt::null && (m_control.isDriving() || !registry.valid(focus) ||
-          !registry.all_of<components::Transform>(focus) || !ECS::Vision::Shows(registry, Core::LocalPlayer(), focus)))
-        focus = entt::null;
+      auto& building = m_orbit.m_focus;
+      if (building != entt::null && (m_control.isDriving() || !registry.valid(building) ||
+          !registry.all_of<components::Transform>(building) || !ECS::Vision::Shows(registry, Core::LocalPlayer(), building)))
+        building = entt::null;
       if (m_tour.active())
       {
-        focus = m_tour.target(registry);
-        m_orbit.m_offset = std::fmod(m_tour.angle(), 360.0f) * turn / 360.0f - m_yaw;
+        building = m_tour.target(registry);
+        m_orbit.m_look.m_offset = std::fmod(m_tour.angle(), 360.0f) * turn / 360.0f - m_yaw;
         m_orbit.m_overhead = m_tour.video() ? m_tour.rise() == 1 : m_tour.angle() == 360;
       }
+      const auto focus = m_firstPerson ? entt::null : building;
       const auto subject = focus == entt::null ? selected : focus;
       auto at = position(registry.get<components::Transform>(subject), alpha);
       float lift = sprite.lift_px / pixelsPerTile;
@@ -1085,23 +1170,28 @@ namespace Rendering
       }
       if (m_tour.video())
       {
-        m_orbit.m_elevation = 0.34f + (turn * 0.25f - 0.34f) * m_tour.rise();
+        m_orbit.m_look.m_elevation = 0.34f + (turn * 0.25f - 0.34f) * m_tour.rise();
         m_orbit.m_distance = 4.15f - 1.0f * m_tour.rise();
       }
-      m_lastFocus = focus;
+      m_lastFocus = building;
       const float z = Ground::HeightPx(grid, at.x, at.y) / pixelsPerTile + lift;
-      Camera camera{size};
+      Camera camera{size, m_yaw + look().m_offset};
       const auto* vision = ECS::Vision::MapOf(registry);
-      const bool allowTilt = focus == entt::null && !m_orbit.m_overhead && !m_tour.active();
-      auto orbit = m_orbit;
-      // Поправку применяем только к этому кадру. Ручной угол и режим сверху сохраняются.
-      if (allowTilt)
+      const bool allowTilt = !m_firstPerson && focus == entt::null && !m_orbit.m_overhead && !m_tour.active();
+      if (m_firstPerson)
+        camera.placeAtEyes(at, z + eyeHeight(registry, selected, sprite), m_firstPerson->m_elevation);
+      else
       {
-        constexpr float maxTilt = turn * 20.0f / 360.0f;
-        const float manual = std::max(0.0f, orbit.m_elevation - Orbit{}.m_elevation);
-        orbit.m_elevation += maxTilt * m_cliffTilt * std::max(0.0f, 1.0f - manual / (2 * maxTilt));
+        auto orbit = m_orbit;
+        // Поправку применяем только к этому кадру. Ручной угол и режим сверху сохраняются.
+        if (allowTilt)
+        {
+          constexpr float maxTilt = turn * 20.0f / 360.0f;
+          const float manual = std::max(0.0f, orbit.m_look.m_elevation - Orbit{}.m_look.m_elevation);
+          orbit.m_look.m_elevation += maxTilt * m_cliffTilt * std::max(0.0f, 1.0f - manual / (2 * maxTilt));
+        }
+        camera.place(at, z, orbit, grid, vision);
       }
-      camera.place(at, z, m_yaw + orbit.m_offset, orbit, grid, vision);
       // Ракурс сравниваем с предыдущим кадром этого окна, а не соседней камеры.
       camera.m_allowCache = m_previousCamera && m_previousCamera->isSameView(camera);
       m_previousCamera.emplace(camera);
@@ -1131,7 +1221,12 @@ namespace Rendering
       }
       if (m_pick.x >= 0)
       {
-        focus = picked;
+        if (picked != entt::null && m_firstPerson)
+        {
+          m_firstPerson.reset();
+          m_isLooking = false;
+        }
+        if (!m_firstPerson) building = picked;
         m_pick = {-1, -1};
       }
       const char* mode = m_isPinned ? (isRussian ? "Закреплено" : "Pinned") :
@@ -1148,11 +1243,15 @@ namespace Rendering
       const char* mouse = focus != entt::null ? (isRussian ? "ЛКМ  Обход     ПКМ  К юниту" : "Drag to orbit     RMB  Return") :
                           (isRussian ? "ЛКМ  Выбрать    ПКМ  Обзор    Alt  Номера    H  Здоровье" :
                                        "LMB  Select    RMB  Look    Alt  Numbers    H  Health");
-      const char* top = m_orbit.m_overhead ? (isRussian ? "T  Вернуть наклон" : "T  Restore tilt") :
-                                            (isRussian ? "T  Вид сверху" : "T  Top view");
+      const char* top = !m_firstPerson && m_orbit.m_overhead ? (isRussian ? "T  Вернуть наклон" : "T  Restore tilt") :
+                                                               (isRussian ? "T  Вид сверху" : "T  Top view");
+      const char* eyes = m_firstPerson ? (isRussian ? "V  Назад" : "V  Back") :
+                                        (isRussian ? "V  Из глаз" : "V  First person");
+      const int topX = width - 12 - Text::Width(Text::kGeorgia9B, top);
       Text::DrawOutlined(renderer, Text::kGeorgia9B, 12, height - 26, mouse, {255, 225, 152, 255}, {25, 24, 22, 255});
-      Text::DrawOutlined(renderer, Text::kGeorgia9B, width - 12 - Text::Width(Text::kGeorgia9B, top),
-                         height - 26, top, {255, 225, 152, 255}, {25, 24, 22, 255});
+      Text::DrawOutlined(renderer, Text::kGeorgia9B, topX - 18 - Text::Width(Text::kGeorgia9B, eyes),
+                         height - 26, eyes, {255, 225, 152, 255}, {25, 24, 22, 255});
+      Text::DrawOutlined(renderer, Text::kGeorgia9B, topX, height - 26, top, {255, 225, 152, 255}, {25, 24, 22, 255});
       Text::DrawOutlined(renderer, Text::kGeorgia9B, width - 12 - Text::Width(Text::kGeorgia9B, buildings),
                          10, buildings, {255, 225, 152, 255}, {25, 24, 22, 255});
       const auto* hint = Core::UnitControl::hint(registry, selected, m_hit, isRussian);
@@ -1347,12 +1446,13 @@ namespace Rendering
         view.m_isPinned = !view.m_isPinned;
       else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_B)
         view.m_anchorBuildings = !view.m_anchorBuildings;
-      else if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.scancode == SDL_SCANCODE_T)
-        view.m_orbit.m_overhead = !view.m_orbit.m_overhead;
+      else if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+               (event.key.keysym.scancode == SDL_SCANCODE_V || event.key.keysym.scancode == SDL_SCANCODE_T))
+        view.changeView(event.key.keysym.scancode);
       else if (allowToggle && !view.shortcut(simulation.GetRegistry(), event.key) && view.m_isReady)
         view.m_control.key(event.key);
     }
-    else if (event.type == SDL_MOUSEWHEEL)
+    else if (event.type == SDL_MOUSEWHEEL && !view.m_firstPerson)
     {
       const float wheel = static_cast<float>(event.wheel.y);
       const float step = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -wheel : wheel;
@@ -1363,22 +1463,21 @@ namespace Rendering
     {
       view.m_isLooking = true;
       view.m_lookStartMs = event.button.timestamp;
-      view.m_startOffset = view.m_orbit.m_offset;
-      view.m_startElevation = view.m_orbit.m_elevation;
+      view.m_startLook = view.look();
       view.m_dragStart = {event.button.x, event.button.y};
     }
     else if (event.type == SDL_MOUSEMOTION && view.m_isLooking)
     {
       view.lookAt(event.motion.x, event.motion.y);
     }
-    else if (event.type == SDL_MOUSEMOTION && view.m_orbit.m_focus != entt::null &&
+    else if (event.type == SDL_MOUSEMOTION && !view.m_firstPerson && view.m_orbit.m_focus != entt::null &&
              (event.motion.state & SDL_BUTTON_LMASK))
     {
       auto& orbit = view.m_orbit;
-      orbit.m_offset = std::remainder(orbit.m_offset - event.motion.xrel * 0.008f, turn);
-      const float limit = turn * 0.25f + (orbit.m_focus == entt::null ? 0.195f : 0.0f);
+      auto& angles = orbit.m_look;
+      angles.m_offset = std::remainder(angles.m_offset - event.motion.xrel * 0.008f, turn);
       if (!orbit.m_overhead)
-        orbit.m_elevation = std::clamp(orbit.m_elevation + event.motion.yrel * 0.004f, 0.22f, limit);
+        angles.m_elevation = std::clamp(angles.m_elevation + event.motion.yrel * 0.004f, 0.22f, turn * 0.25f);
     }
     else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_RIGHT)
     {
@@ -1387,7 +1486,8 @@ namespace Rendering
       if (view.m_isLooking && (event.button.timestamp - view.m_lookStartMs <= clickMs ||
                                !view.lookAt(event.button.x, event.button.y)))
       {
-        view.m_orbit = Orbit{};
+        if (view.m_firstPerson) view.m_firstPerson.emplace();
+        else view.m_orbit = Orbit{};
         view.m_pick = {-1, -1};
       }
       view.m_isLooking = false;
@@ -1597,7 +1697,7 @@ namespace Rendering
     {
       const auto& at = simulation.GetRegistry().get<components::Transform>(view.m_unit);
       const auto& targets = view.m_targets;
-      view.m_tour.record(pixels, now, view.m_unit, position(at, alpha), view.m_yaw, view.m_orbit.m_offset,
+      view.m_tour.record(pixels, now, view.m_unit, position(at, alpha), view.m_yaw, view.look().m_offset,
                          targets.m_showHealth, targets.m_alt, targets.m_page, targets.m_choices.size());
     }
     return view.present(pixels, surface, dest);

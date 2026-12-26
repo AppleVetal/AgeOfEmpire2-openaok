@@ -2,10 +2,11 @@
 
 OpenAoK Worldcraft 0.5.2
 
-Third-person camera (POV)
+Unit camera (POV)
   In windowed mode, select a unit and press F8. Shift+F8 opens one pinned
   view per selected unit. Middle-click a building to inspect it, drag to
   orbit, press T for an overhead view or B to compare with flat sprites.
+  Press V for first-person view and press it again to restore the previous view.
   W/S move forward and back, A/D steer. Right-drag to look around.
   Left-click or use Alt+1–9 to switch units. Alt+0 changes the number page.
   Tab / Shift+Tab choose nearest / farthest. Ctrl+arrows choose by direction.
