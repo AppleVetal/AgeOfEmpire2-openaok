@@ -10,6 +10,8 @@ namespace HAL { class Window; }
 
 namespace Rendering
 {
+  class PovTerrain;
+
   // Ведёт окна юнитов одной партии и направляет ввод в активное окно.
   class UnitCamera
   {
@@ -34,6 +36,7 @@ namespace Rendering
 
     HAL::Window& m_mainWindow;
     bool m_isRussian;
+    std::unique_ptr<PovTerrain> m_terrain;
     std::vector<std::unique_ptr<View>> m_views;
     std::vector<std::unique_ptr<Frame>> m_frames;
   };

@@ -270,15 +270,16 @@ namespace Rendering
       SDL_RenderGeometry(renderer, nullptr, sky, 6, indices, 12);
     }
 
-    void drawTile(SDL_Renderer* renderer, const Camera& camera, const Physics::Grid& grid,
-                  const ECS::Vision::Map* vision, const Item& item)
+    bool drawTile(SDL_Renderer* renderer, const Camera& camera, const Physics::Grid& grid,
+                  const ECS::Vision::Map* vision, const Item& item, PovTerrain& terrain)
     {
       const int x = static_cast<int>(item.m_x);
       const int y = static_cast<int>(item.m_y);
-      const auto art = TerrainRenderer::GetTerrainTile(grid.GetTile(x, y).terrain, x, y);
-      if (!art.atlas) return;
+      TerrainRenderer::TerrainTile art;
+      if (!terrain.getTile(renderer, grid, x, y, art)) return false;
+      if (!art.atlas) return true;
       int w = 0, h = 0;
-      if (SDL_QueryTexture(art.atlas, nullptr, nullptr, &w, &h) != 0) return;
+      if (SDL_QueryTexture(art.atlas, nullptr, nullptr, &w, &h) != 0) return false;
       const float light = ECS::Vision::Visible(vision, Core::LocalPlayer(), x, y) ? 1.0f : 0.43f;
       // Берём ромб внутри кадра с отступом от прозрачной каймы.
       const float u = art.src.x + art.src.w * 0.5f;
@@ -298,7 +299,7 @@ namespace Rendering
       };
       const SDL_Vertex tile[] = {corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)};
       constexpr int indices[] = {0, 1, 2, 0, 2, 3};
-      SDL_RenderGeometry(renderer, art.atlas, tile, 4, indices, 6);
+      return SDL_RenderGeometry(renderer, art.atlas, tile, 4, indices, 6) == 0;
     }
 
     bool farther(const Item& a, const Item& b)
@@ -310,8 +311,8 @@ namespace Rendering
       return a.m_entity < b.m_entity;
     }
 
-    void drawTerrain(SDL_Renderer* renderer, const Camera& camera, const Physics::Grid& grid,
-                     const ECS::Vision::Map* vision, std::vector<Item>& items)
+    bool drawTerrain(SDL_Renderer* renderer, const Camera& camera, const Physics::Grid& grid,
+                     const ECS::Vision::Map* vision, std::vector<Item>& items, PovTerrain& terrain)
     {
       items.clear();
       const int cx = static_cast<int>(std::round(camera.m_eye.x));
@@ -334,7 +335,9 @@ namespace Rendering
         }
       }
       std::sort(items.begin(), items.end(), farther);
-      for (const auto& item : items) drawTile(renderer, camera, grid, vision, item);
+      for (const auto& item : items)
+        if (!drawTile(renderer, camera, grid, vision, item, terrain)) return false;
+      return true;
     }
 
     using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
@@ -1087,8 +1090,8 @@ namespace Rendering
     Uint64 m_lastDraw = 0;
     bool m_isBackground = false;
 
-    bool render(SDL_Renderer* renderer, Frame& frame, const ECS::Simulation& simulation, float alpha, float dt,
-                bool isRussian)
+    bool render(SDL_Renderer* renderer, Frame& frame, PovTerrain& terrain, const ECS::Simulation& simulation,
+                float alpha, float dt, bool isRussian)
     {
       const auto& size = frame.m_resolution;
       const auto& registry = simulation.GetRegistry();
@@ -1196,7 +1199,7 @@ namespace Rendering
       camera.m_allowCache = m_previousCamera && m_previousCamera->isSameView(camera);
       m_previousCamera.emplace(camera);
       drawSky(renderer, camera);
-      drawTerrain(renderer, camera, grid, vision, m_items);
+      if (!drawTerrain(renderer, camera, grid, vision, m_items, terrain)) return false;
       entt::entity picked = entt::null;
       const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, frame.m_buildings,
                         framePoint(m_pick, size), picked, focus, camera.depth(at.x, at.y), m_tour,
@@ -1299,7 +1302,11 @@ namespace Rendering
     view.m_control.release();
     const auto it = std::find_if(m_views.begin(), m_views.end(), [&](const auto& v) { return v.get() == &view; });
     if (it != m_views.end()) m_views.erase(it);
-    if (m_views.empty()) m_frames.clear();
+    if (m_views.empty())
+    {
+      m_frames.clear();
+      m_terrain.reset();
+    }
   }
 
   void UnitCamera::reportError(const char* operation)
@@ -1663,11 +1670,13 @@ namespace Rendering
       if (!frame->create(renderer)) return false;
       it = m_frames.insert(it, std::move(frame));
     }
+    // Все окна используют один рендерер, а размер ромбов не зависит от разрешения кадра.
+    if (!m_terrain) m_terrain = std::make_unique<PovTerrain>();
     auto& frame = **it;
     auto* pixels = frame.m_pixels.get();
     auto* previous = SDL_GetRenderTarget(renderer);
     if (SDL_SetRenderTarget(renderer, frame.m_target.get()) != 0) return false;
-    bool isOk = view.render(renderer, frame, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
+    bool isOk = view.render(renderer, frame, *m_terrain, simulation, alpha, static_cast<float>(elapsed) * 0.001f, m_isRussian) &&
       SDL_RenderSetScale(renderer, 1.0f, 1.0f) == 0;
 #ifdef _WIN32
     if (isOk && view.m_output)
