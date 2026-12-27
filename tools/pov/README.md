@@ -56,7 +56,18 @@ node batch.js
 node export-pov.js
 ```
 
-**Check / Проверка** — 93 models / модели, 115 entries / позиций.
+**Check / Проверка** — 284 models / модели, 340 entries / записей.
+
+The catalog retains all 115 original entries. Another 80 entries cover walls,
+posts and gates across four styles. The remaining 145 use the map sprite ID
+to select the building style and age, including 13 civilization wonders.
+Of these, 34 reuse existing meshes. Export again after updating the scripts.
+
+Для старых версий игры сохранены 115 исходных записей. Ещё 80 записей
+описывают стены, башни на стыках и ворота четырёх архитектурных стилей.
+В остальных 145 записях стиль и эпоха определяются по спрайту на карте.
+В их число входят 13 чудес света. Для 34 записей подходят существующие модели.
+После обновления исходников заново экспортируйте каталог из своих данных игры.
 Run the desktop executable from the build folder with
 `--windowed --pov-test --select KNGHT`. Для проверки запустите игру из
 папки сборки с этими параметрами. **F8** opens a view / открывает камеру.

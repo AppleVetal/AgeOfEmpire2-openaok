@@ -357,7 +357,7 @@ namespace Rendering
   // Окна одного разрешения по очереди используют буфер спрайта и загруженные модели.
   struct BuildingSprites::Storage
   {
-    std::unordered_map<int, std::shared_ptr<const LitModel>> m_models;
+    std::unordered_map<Uint64, std::shared_ptr<const LitModel>> m_models;
     ShadowMap m_movingShadow;
     std::vector<Triangle> m_blades;
     std::vector<Sample> m_projected;
@@ -397,6 +397,7 @@ namespace Rendering
     int m_width = 0;
     int m_height = 0;
     std::vector<Uint32> m_pixels;
+    std::vector<Uint32> m_overlap;
     std::vector<float> m_depth;
     std::vector<SDL_FPoint> m_fire;
     using Stream = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
@@ -440,10 +441,12 @@ namespace Rendering
 
     const LitModel* model(const BuildingPose& pose)
     {
-      const int key = pose.m_id * 32 + pose.m_piece * 4 + pose.m_isSite * 2 + pose.m_isOpen;
+      const Uint64 key = (static_cast<Uint64>(pose.m_id) << 37) |
+        (static_cast<Uint64>(pose.m_variant) << 5) |
+        (static_cast<Uint64>(pose.m_piece) << 2) | (pose.m_isSite ? 2u : 0u) | (pose.m_isOpen ? 1u : 0u);
       if (const auto it = m_models.find(key); it != m_models.end()) return it->second.get();
       // Окна рисуются последовательно. Последнее закрытое окно освобождает сетки и текстуры.
-      static std::unordered_map<int, std::weak_ptr<const LitModel>> shared;
+      static std::unordered_map<Uint64, std::weak_ptr<const LitModel>> shared;
       auto& slot = shared[key];
       if (auto loaded = slot.lock()) return m_models.emplace(key, std::move(loaded)).first->second.get();
       const auto& cfg = Core::ConfigManager::Get();
@@ -461,7 +464,7 @@ namespace Rendering
         mesh = makeModel(name, area.x.high - area.x.low + 1, area.y.high - area.y.low + 1,
                          pose.m_piece, true, pose.m_isOpen);
       }
-      else if (!loadCatalogModel(id, pose.m_piece, mesh))
+      else if (!loadCatalogModel(id, pose.m_piece, pose.m_variant, mesh))
       {
         SDL_SetError("POV catalog read failed: id=%d", id);
         return nullptr;
@@ -683,7 +686,7 @@ namespace Rendering
   BuildingSprites::~BuildingSprites() = default;
 
   bool BuildingSprites::draw(SDL_Renderer* renderer, const PovProjection& camera, const BuildingPose& pose,
-                             bool allowCache)
+                             bool allowCache, const PovSilhouette* subject)
   {
     if (!m_data) m_data = std::make_unique<Storage>();
     auto& data = *m_data;
@@ -739,15 +742,36 @@ namespace Rendering
     SDL_SetTextureAlphaMod(tex, pose.m_opacity);
     if (pose.m_isFogged) SDL_SetTextureColorMod(tex, 112, 119, 125);
     else SDL_SetTextureColorMod(tex, 255, 255, 255);
-    return SDL_UpdateTexture(tex, &bounds, pixels, stride * sizeof(Uint32)) == 0 &&
-           SDL_RenderCopy(renderer, tex, &bounds, &bounds) == 0;
+    if (SDL_UpdateTexture(tex, &bounds, pixels, stride * sizeof(Uint32)) != 0) return false;
+    // Маска меняется даже при неподвижной камере. Сам кэш постройки остаётся непрозрачным.
+    SDL_Rect overlap;
+    if (subject && SDL_IntersectRect(&bounds, &subject->m_bounds, &overlap))
+    {
+      const auto& box = subject->m_bounds;
+      data.m_overlap.resize(static_cast<std::size_t>(overlap.w) * overlap.h);
+      for (int y = 0; y < overlap.h; ++y)
+      {
+        const int src = (overlap.y + y - bounds.y) * stride + overlap.x - bounds.x;
+        const int mask = (overlap.y + y - box.y) * box.w + overlap.x - box.x;
+        for (int x = 0; x < overlap.w; ++x)
+        {
+          const Uint32 color = pixels[src + x];
+          data.m_overlap[y * overlap.w + x] = subject->m_mask[mask + x] && (color >> 24) > 64 ?
+            (color & 0xffffffu) | 0x40000000u : color;
+        }
+      }
+      if (SDL_UpdateTexture(tex, &overlap, data.m_overlap.data(), overlap.w * sizeof(Uint32)) != 0) return false;
+    }
+    return SDL_RenderCopy(renderer, tex, &bounds, &bounds) == 0;
   }
 
-  SDL_FPoint BuildingSprites::dimensions(int id)
+  SDL_FPoint BuildingSprites::dimensions(int id, int piece, Uint32 variant)
   {
     if (!m_data) m_data = std::make_unique<Storage>();
     BuildingPose pose{};
     pose.m_id = id;
+    pose.m_piece = piece;
+    pose.m_variant = variant;
     const auto* lit = m_data->model(pose);
     if (!lit) return {};
     return {lit->m_mesh.m_radius, lit->m_mesh.m_top};

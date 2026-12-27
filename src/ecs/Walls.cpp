@@ -1,4 +1,4 @@
-#include "ecs/Walls.h"
+﻿#include "ecs/Walls.h"
 #include "ecs/Nearby.h"
 
 #include <algorithm>
@@ -282,7 +282,7 @@ void SpawnGateArt(entt::registry& registry, entt::entity gate) {
         const Components::Vector2D at{middle.x + offset.x, middle.y + offset.y};
         std::vector<Layer> layers;
         int shadow = -1;
-        Compose(post->standing_graphic, layers, shadow);
+        Compose(cfg.architecturalGraphic(post->standing_graphic, civ).graphic_id, layers, shadow);
         int bias = 0;
         for (size_t i = 0; i < layers.size(); ++i) {
             Components::Sprite sprite = PieceSprite(layers[i], 0, bias++);
@@ -722,7 +722,7 @@ std::vector<GhostPiece> Ghost(const entt::registry& registry, const Physics::Gri
             if (post == nullptr) continue;
             std::vector<Layer> layers;
             int shadow = -1;
-            Compose(post->standing_graphic, layers, shadow);
+            Compose(cfg.architecturalGraphic(post->standing_graphic, civ).graphic_id, layers, shadow);
             if (layers.empty()) continue;
             const auto offset = Buildings::FromDatAxes(rules->annexes[a].dx, rules->annexes[a].dy);
             out.push_back({to_x, to_y, middle.x - origin.x + offset.x,

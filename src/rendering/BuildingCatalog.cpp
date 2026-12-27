@@ -195,7 +195,7 @@ namespace Rendering::building_models
     }
   }
 
-  bool loadCatalogModel(int id, int piece, Model& model)
+  bool loadCatalogModel(int id, int piece, std::uint32_t variant, Model& model)
   {
     std::ifstream file("../assets/pov/buildings.pov", std::ios::binary | std::ios::ate);
     if (!file || id < 0) return false;
@@ -204,11 +204,24 @@ namespace Rendering::building_models
     std::uint32_t header[2];
     if (!file.read(reinterpret_cast<char*>(header), sizeof(header)) ||
         header[0] != signature || header[1] > maxEntries) return false;
-    for (std::uint32_t i = 0; i < header[1]; ++i)
+    // У стен учитываем архитектуру и признак башни. У зданий SLP уже учитывает эпоху.
+    // Старые каталоги содержат только исходные ID.
+    const auto base = static_cast<std::uint32_t>(id);
+    const auto post = piece == ECS::Walls::kPost && ECS::Walls::IsWall(id) ? 1u << 24 : 0u;
+    const auto key = (variant & spriteTag) ? variant : base | variant | post;
+    using Entry = std::array<std::uint32_t, 4>;
+    std::array<Entry, maxEntries> index;
+    if (!file.read(reinterpret_cast<char*>(index.data()), header[1] * sizeof(Entry))) return false;
+    const auto end = index.begin() + header[1];
+    const auto find = [&](std::uint32_t value)
     {
-      std::uint32_t entry[4];
-      if (!file.read(reinterpret_cast<char*>(entry), sizeof(entry))) return false;
-      if (entry[0] != static_cast<std::uint32_t>(id)) continue;
+      return std::find_if(index.begin(), end, [value](const Entry& item) { return item[0] == value; });
+    };
+    auto it = find(key);
+    if (it == end && key != base) it = find(base);
+    if (it != end)
+    {
+      const auto& entry = *it;
       const auto start = entry[2], size = entry[3];
       if (start < 8 + header[1] * 16 || size > 8 + maxTriangles * 44 + maxPixels * 4 ||
           static_cast<std::streamoff>(start) + size > static_cast<std::streamoff>(length)) return false;
@@ -224,7 +237,7 @@ namespace Rendering::building_models
       {
         std::uint32_t info[3];
         if (!file.read(reinterpret_cast<char*>(info), sizeof(info))) return false;
-        if (info[0] == rotorTag && info[1] == entry[0])
+        if (info[0] == rotorTag && info[1] == entry[1])
         {
           float hub[3];
           if (!file.read(reinterpret_cast<char*>(hub), sizeof(hub)) ||

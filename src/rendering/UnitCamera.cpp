@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "BuildingSprites.h"
+#include "BuildingModels.h"
 #include "verify/PovTour.h"
 #include "EntityRenderer.h"
 #include "Ground.h"
@@ -25,6 +26,7 @@
 #include "ecs/components/Animation.h"
 #include "ecs/components/Selectable.h"
 #include "core/IsometricMath.h"
+#include "core/ConfigManager.h"
 #include "ecs/components/PartOf.h"
 #include "ecs/BuildingGeometry.h"
 #include "ecs/Flight.h"
@@ -133,6 +135,26 @@ namespace Rendering
     {
       const auto area = ECS::Buildings::FootprintOf(id);
       return {(area.x.low + area.x.high) * 0.5f, (area.y.low + area.y.high) * 0.5f};
+    }
+
+    Uint32 buildingVariant(const entt::registry& registry, entt::entity entity, Core::PlayerId owner, bool isBarrier)
+    {
+      if (!isBarrier)
+      {
+        const auto* sprite = registry.try_get<components::Sprite>(entity);
+        return sprite && sprite->slp_id >= 0 ? building_models::spriteTag | static_cast<Uint32>(sprite->slp_id) : 0u;
+      }
+      const auto* player = ECS::Players::Find(registry, owner);
+      const auto& style = Core::ConfigManager::Get().CivArchitecture(player ? player->civ : 1);
+      return style.empty() ? 0u : static_cast<Uint32>(style.front()) << 16;
+    }
+
+    int wallPiece(const entt::registry& registry, entt::entity entity, entt::entity root)
+    {
+      // У стен без базового SLP направление задают соседние клетки.
+      const auto* sprite = registry.try_get<components::Sprite>(entity);
+      return sprite ? std::clamp<int>(sprite->heading / 32, ECS::Walls::kAlongY, ECS::Walls::kDown) :
+                      ECS::Walls::PieceOf(registry, root);
     }
 
     // Настил нужен ещё до установки камеры, в том числе когда центр пролёта за спиной.
@@ -699,6 +721,7 @@ namespace Rendering
       bool m_anchorBuildings;
       const std::vector<pov_bridges::Span>& m_spans;
       BuildingSprites& m_buildings;
+      PovSilhouette& m_subject;
       SDL_Point m_pick;
       entt::entity& m_picked;
       entt::entity m_focus;
@@ -715,24 +738,22 @@ namespace Rendering
         const auto team = HAL::GraphicCache::Get().GetPlayerColor(player);
         const auto* building = isFogged ? nullptr : m_registry.try_get<components::Building>(item.m_root);
         const auto* gate = isFogged ? nullptr : m_registry.try_get<components::Gate>(item.m_root);
-        const bool blocks = isForeground && !pov_bridges::isBridge(item.m_structure) &&
+        const bool isWall = ECS::Walls::IsWall(item.m_structure);
+        const bool isBarrier = isWall || ECS::Walls::IsGate(item.m_structure);
+        const bool blocks = isForeground && !isBarrier && !pov_bridges::isBridge(item.m_structure) &&
                             std::abs(m_camera.side(item.m_x, item.m_y)) <
                             0.52f * ECS::Buildings::FootprintTiles(item.m_structure) + 0.35f;
         const Uint8 opacity = item.m_root == m_focus ? 255 : blocks ? 64 : distanceAlpha(item.m_depth);
         if (opacity == 0) return true;
-        int piece = 0;
-        if (ECS::Walls::IsWall(item.m_structure))
-        {
-          // У стен без базового SLP направление задают соседние клетки.
-          const auto* sprite = m_registry.try_get<components::Sprite>(item.m_entity);
-          piece = sprite ? std::clamp<int>(sprite->heading / 32, ECS::Walls::kAlongY, ECS::Walls::kDown) :
-                           ECS::Walls::PieceOf(m_registry, item.m_root);
-        }
-        const int artId = building ? ECS::Players::ArtOf(m_registry, player, item.m_structure) : item.m_structure;
+        const int piece = isWall ? wallPiece(m_registry, item.m_entity, item.m_root) : 0;
+        const auto maker = building && !isBarrier ? ECS::Players::RulesPlayer(m_registry, item.m_root) : player;
+        const int artId = building ? ECS::Players::ArtOf(m_registry, maker, item.m_structure) : item.m_structure;
         const bool site = building && building->state == components::BuildingState::UnderConstruction;
         const BuildingPose pose{artId, piece, item.m_x, item.m_y, ground, {team.r, team.g, team.b, 255},
-                                opacity, isFogged, site, gate && gate->open, m_animationMs};
-        if (!m_buildings.draw(renderer, m_camera, pose, m_camera.m_allowCache)) return false;
+                                opacity, isFogged, site, gate && gate->open, m_animationMs,
+                                site ? 0u : buildingVariant(m_registry, isFogged ? item.m_entity : item.m_root, player, isBarrier)};
+        const auto* subject = isBarrier && isForeground ? &m_subject : nullptr;
+        if (!m_buildings.draw(renderer, m_camera, pose, m_camera.m_allowCache, subject)) return false;
         m_targets.occlude([&](int x, int y) { return m_buildings.covers(x, y); }, opacity == 255, m_click);
         if (item.m_root == m_focus && m_tour.active()) m_tour.drawn(artId);
         if (m_buildings.covers(m_pick.x, m_pick.y)) m_picked = isFogged ? entt::null : item.m_root;
@@ -801,6 +822,8 @@ namespace Rendering
                        Billboard& object, entt::entity& hit) const
       {
         items.clear();
+        m_subject.m_bounds = {};
+        bool hasBarrier = false;
         auto& cliffs = cliffLayer.m_pieces;
         cliffs.clear();
         m_targets.m_marks.clear();
@@ -868,6 +891,7 @@ namespace Rendering
           const float nearLimit = isGate ? -3.0f : isBridge ? -2.0f : isWall ? -1.0f : 0.45f;
           if (dist < nearLimit || depth > range ||
               std::abs(m_camera.side(x, y)) > dist + 4.0f) return;
+          if (isWall || isGate) hasBarrier = true;
 
           // Смещения в исходной изометрии нужны только для плоского варианта.
           const float dx = at.x - origin.x, dy = at.y - origin.y;
@@ -980,6 +1004,21 @@ namespace Rendering
             return object.covers(static_cast<int>(std::floor((x - projected.m_point.x) * scale)),
                                  static_cast<int>(std::floor((y - projected.m_point.y) * scale)));
           };
+          // Прозрачность стены ограничена силуэтом сопровождаемого юнита.
+          if (hasBarrier && item.m_root == m_unit && m_focus == entt::null)
+          {
+            const auto& size = m_camera.m_resolution;
+            const int left = std::max(0, static_cast<int>(std::floor(box.x)));
+            const int top = std::max(0, static_cast<int>(std::floor(box.y)));
+            const int right = std::min(size.m_width, static_cast<int>(std::ceil(box.x + box.w)));
+            const int bottom = std::min(size.m_height, static_cast<int>(std::ceil(box.y + box.h)));
+            auto& rect = m_subject.m_bounds;
+            rect = {left, top, std::max(0, right - left), std::max(0, bottom - top)};
+            m_subject.m_mask.resize(static_cast<std::size_t>(rect.w) * rect.h);
+            for (int y = top; y < bottom; ++y)
+              for (int x = left; x < right; ++x)
+                m_subject.m_mask[(y - top) * rect.w + x - left] = covers(x, y);
+          }
           m_targets.occlude(covers, !foreground, m_click);
           if (structure >= 0 || isFogged || !owner || owner->player_id == Core::PLAYER_GAIA ||
               m_registry.any_of<components::Dying, components::Corpse>(item.m_root)) continue;
@@ -1007,6 +1046,7 @@ namespace Rendering
     Texture m_target{nullptr, SDL_DestroyTexture};
     std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)> m_pixels{nullptr, SDL_FreeSurface};
     BuildingSprites m_buildings;
+    PovSilhouette m_subject;
 
     explicit Frame(PovResolution resolution) : m_resolution(resolution)
     {
@@ -1246,8 +1286,13 @@ namespace Rendering
         if (identity)
         {
           const auto* owner = registry.try_get<components::Owner>(focus);
-          const int art = owner ? ECS::Players::ArtOf(registry, owner->player_id, identity->unit_id) : identity->unit_id;
-          const auto dims = frame.m_buildings.dimensions(art);
+          const bool isWall = ECS::Walls::IsWall(identity->unit_id);
+          const bool isBarrier = isWall || ECS::Walls::IsGate(identity->unit_id);
+          const auto maker = isBarrier && owner ? owner->player_id : ECS::Players::RulesPlayer(registry, focus);
+          const int art = ECS::Players::ArtOf(registry, maker, identity->unit_id);
+          const int piece = isWall ? wallPiece(registry, focus, focus) : 0;
+          const auto dims = frame.m_buildings.dimensions(art, piece,
+            buildingVariant(registry, focus, maker, isBarrier));
           lift = dims.y * 0.46f;
           if (focus != m_lastFocus)
             m_orbit.m_distance = std::clamp(1.16f * dims.x + 0.72f * dims.y, 2.5f, 9.8f);
@@ -1287,7 +1332,7 @@ namespace Rendering
       drawSky(renderer, camera);
       if (!drawTerrain(renderer, camera, grid, vision, m_items, terrain)) return false;
       entt::entity picked = entt::null;
-      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, m_spans, frame.m_buildings,
+      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, m_spans, frame.m_buildings, frame.m_subject,
                         framePoint(m_pick, size), picked, focus, camera.depth(at.x, at.y), m_tour,
                         m_tour.animationMs(m_lastDraw), m_targets,
                         m_manualHeading ? static_cast<uint8_t>(std::lround(m_yaw / headingStep)) : -1};

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 #include <fstream>
@@ -633,6 +634,19 @@ public:
         static const std::string kGeneric;
         auto it = civ_architecture.find(civ_id);
         return it == civ_architecture.end() ? kGeneric : it->second;
+    }
+
+    // Подставляет архитектуру строителя в имя составной графики, сохраняя номер слоя.
+    GraphicInfo architecturalGraphic(int graphic, int civ) const
+    {
+      const auto& style = CivArchitecture(civ);
+      auto name = GetGraphicName(graphic);
+      if (style.empty() || name.empty() || name.back() == style.front() ||
+          std::string_view("EFMW").find(name.back()) == std::string_view::npos)
+        return GetGraphic(graphic);
+      name.back() = style.front();
+      const auto styled = GetGraphicByName(name);
+      return styled.graphic_id < 0 ? GetGraphic(graphic) : styled;
     }
 
     // A building's art. Falls back from the civ's own architecture set to the

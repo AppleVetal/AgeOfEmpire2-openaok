@@ -38,10 +38,11 @@ def generate_catalog(repo, work, payload):
             print(f"POV: {script}", flush=True)
             subprocess.run([node, script, str(payload / "assets")], cwd=stage, env=env,
                            check=True, timeout=1800)
-        items = json.loads((stage / "all/items.json").read_text(encoding="utf-8"))
+        models = json.loads((stage / "all/pov-stats.json").read_text(encoding="utf-8"))
     catalog = payload / "assets/pov/buildings.pov"
-    return {"entries": len(items), "models": len({item["base"] for item in items}),
-            "sha256": digest(catalog)}
+    with catalog.open("rb") as stream:
+        entries = int.from_bytes(stream.read(8)[4:], "little")
+    return {"entries": entries, "models": len(models), "sha256": digest(catalog)}
 
 
 def main():
