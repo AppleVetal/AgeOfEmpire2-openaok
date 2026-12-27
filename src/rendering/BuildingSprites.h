@@ -2,6 +2,7 @@
 
 #include <SDL2/SDL.h>
 #include <memory>
+#include <vector>
 
 namespace Rendering
 {
@@ -72,6 +73,14 @@ namespace Rendering
     bool m_isSite;
     bool m_isOpen;
     Uint64 m_animationMs = 0;
+    Uint32 m_variant = 0;
+  };
+
+  // Видимые пиксели сопровождаемого юнита в экранных координатах.
+  struct PovSilhouette
+  {
+    SDL_Rect m_bounds{};
+    std::vector<Uint8> m_mask;
   };
 
   // Формирует прозрачный спрайт здания для текущего ракурса и хранит его маску.
@@ -81,8 +90,9 @@ namespace Rendering
     BuildingSprites();
     ~BuildingSprites();
 
-    bool draw(SDL_Renderer* renderer, const PovProjection& camera, const BuildingPose& pose, bool allowCache = true);
-    SDL_FPoint dimensions(int id);
+    bool draw(SDL_Renderer* renderer, const PovProjection& camera, const BuildingPose& pose, bool allowCache,
+              const PovSilhouette* subject);
+    SDL_FPoint dimensions(int id, int piece, Uint32 variant);
     bool covers(int x, int y) const;
     SDL_FPoint attachment(int index) const;
 

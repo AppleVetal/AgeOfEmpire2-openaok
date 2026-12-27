@@ -58,7 +58,9 @@ namespace Rendering::building_models
     MillRotor m_rotor;
   };
 
-  bool loadCatalogModel(int id, int piece, Model& model);
+  // Записи с этим битом адресуются по SLP карты, остальные содержат тип постройки.
+  constexpr std::uint32_t spriteTag = 1u << 30;
+  bool loadCatalogModel(int id, int piece, std::uint32_t variant, Model& model);
 
   Model makeModel(std::string_view name, float width, float depth, int piece, bool isSite, bool isOpen);
 }

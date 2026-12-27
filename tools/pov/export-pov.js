@@ -2,6 +2,10 @@
 const fs=require('node:fs'), assert=require('node:assert/strict'), {PNG}=require('pngjs');
 const read=f=>fs.readFileSync(f,'utf8');
 const items=require('./all/items.json'), fit=require('./all/fit.json'), images={};
+const {barrierVariants,barrierModel}=require('./barriers');
+const {architecturalVariants,architectureModel}=require('./architecture');
+// Сохраняем исходные записи POV1 для старых версий игры.
+const catalog=items.concat(items.flatMap(barrierVariants),architecturalVariants(items));
 const family=new Function(read('all/engine.js')+';return family')();
 const single={82:['castle-82/fortress','castleData'],79:['tower-79/tower','towerData'],
   109:['town-109/town','townData'],104:['monastery-104/monastery','monasteryData'],464:['house-464/house','houseData']};
@@ -10,6 +14,8 @@ for(const o of require('./originals.json')){
   images[o.id]={data:img.data,w:o.w,h:o.h};
 }
 function getModel(o){
+  if(o.source)return architectureModel(o);
+  if(o.arch)return barrierModel(o);
   const src=images[o.id].data;
   if(!single[o.id])return family(o,src,images,fit[o.id]).get();
   const [path,fn]=single[o.id];
@@ -20,6 +26,10 @@ const color=(r,g,b,k)=>(channel(r*k)<<16)|(channel(g*k)<<8)|channel(b*k);
 // Тот же тест видимости, что в project.js. Закрытые стороны получают материал своей грани.
 function paint(mesh,W,H,face,ia,ib,ic){
   const {rgba,ref,uvDepth,material,light}=mesh,{p,m,n}=face;
+  if(face.sample){
+    const [a,b,c]=[ia,ib,ic].map(i=>face.uv[i]);
+    return (f,s,t)=>face.sample(a[0]*f+b[0]*s+c[0]*t,a[1]*f+b[1]*s+c[1]*t);
+  }
   const uv=face.textureUV||face.uv,a=uv[ia],b=uv[ib],c=uv[ic],A=p[ia],B=p[ib],C=p[ic];
   return (f,s,t)=>{
     const u=a[0]*f+b[0]*s+c[0]*t,v=a[1]*f+b[1]*s+c[1]*t;
@@ -37,8 +47,8 @@ function paint(mesh,W,H,face,ia,ib,ic){
 const dir=(process.argv[2] || '../../OpenAoK-source/assets')+'/pov';
 fs.mkdirSync(dir,{recursive:true});
 const file=dir+'/buildings.pov',fd=fs.openSync(file+'.tmp','w');
-const header=Buffer.alloc(8+items.length*16);
-header.write('POV1');header.writeUInt32LE(items.length,4);
+const header=Buffer.alloc(8+catalog.length*16);
+header.write('POV1');header.writeUInt32LE(catalog.length,4);
 let offset=header.length;
 const entries=new Map(),stats=[];
 const sub=(a,b)=>a.map((v,i)=>v-b[i]),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -50,11 +60,16 @@ function emit(o){
     for(const p of points){lo=Math.min(lo,p[k]);hi=Math.max(hi,p[k])}
     return [lo,hi];
   });
-  const [cx,cy]=bounds.map(([l,h])=>(l+h)*.5);
-  // Координаты спрайта считаются от центра клетки. У фермы исходный кадр покрывает одну из девяти клеток.
-  const origin=mesh.faces[0].uv[0],v0=mesh.faces[0].p[0];
-  const u=origin[0]-v0[0]+v0[1]+o.x0,v=origin[1]-(v0[0]+v0[1])*.5+v0[2]+o.y0;
-  const dx=o.id===50||Math.abs(cx+v+u/2)>19?-cx:v+u/2,dy=o.id===50||Math.abs(cy+v-u/2)>19?-cy:v-u/2;
+  // Модели архитектурных стилей уже центрированы. Для остальных восстанавливаем центр по кадру карты.
+  let dx=0,dy=0;
+  if(!o.arch){
+    const [cx,cy]=bounds.map(([l,h])=>(l+h)*.5);
+    // Координаты спрайта считаются от центра клетки. У фермы исходный кадр покрывает одну из девяти клеток.
+    const origin=mesh.faces[0].uv[0],v0=mesh.faces[0].p[0];
+    const u=origin[0]-v0[0]+v0[1]+o.x0,v=origin[1]-(v0[0]+v0[1])*.5+v0[2]+o.y0;
+    dx=o.id===50||Math.abs(cx+v+u/2)>19?-cx:v+u/2;
+    dy=o.id===50||Math.abs(cy+v-u/2)>19?-cy:v-u/2;
+  }
   const scale=o.id===50?3:1;
   const pos=([x,y,z])=>[(x+dx)*scale/48,(y+dy)*scale/48,(z-Math.max(0,bounds[2][0]))/Math.sqrt(3456)];
   const chunks=[];
@@ -83,7 +98,8 @@ function emit(o){
         rotor={first:count,center:pos(face.hub)};
       }
     }else assert(!rotor,'Rotor faces must be contiguous');
-    const w=Math.ceil(Math.sqrt(best)*1.25),h=Math.ceil(alt*1.25);
+    const density=o.source?.85:1.25;
+    const w=Math.ceil(Math.sqrt(best)*density),h=Math.ceil(alt*density);
     assert(w<=2048&&h<=2048);
     const chunk=Buffer.allocUnsafe(44+w*h*4),sample=paint(mesh,o.w,o.h,face,a,b,c);
     const smoke=face.assembly?.startsWith('smoke');
@@ -116,13 +132,13 @@ function emit(o){
   stats.push({id:o.id,count,pixels,dims});
   console.log(o.id,count,pixels,dims.join('x'));
 }
-for(const o of items)if(o.id===o.base)emit(o);
-assert.equal(entries.size,93);assert.equal(items.length,115);
-assert.equal(new Set(items.map(o=>o.id)).size,items.length);
-for(const o of items)assert(entries.has(o.base),'Missing POV model for '+o.id);
-items.forEach((o,i)=>[o.id,...entries.get(o.base)].forEach((v,k)=>header.writeUInt32LE(v,8+i*16+k*4)));
+for(const o of catalog)if(o.id===o.base)emit(o);
+assert.equal(entries.size,284);assert.equal(catalog.length,340);
+assert.equal(new Set(catalog.map(o=>o.id)).size,catalog.length);
+for(const o of catalog)assert(entries.has(o.base),'Missing POV model for '+o.id);
+catalog.forEach((o,i)=>[o.id,...entries.get(o.base)].forEach((v,k)=>header.writeUInt32LE(v,8+i*16+k*4)));
 assert.equal(fs.writeSync(fd,header,0,header.length,0),header.length);
 fs.closeSync(fd);
 fs.renameSync(file+'.tmp',file);
 fs.writeFileSync('all/pov-stats.json',JSON.stringify(stats,null,2));
-console.log(entries.size,items.length,offset);
+console.log(entries.size,catalog.length,offset);

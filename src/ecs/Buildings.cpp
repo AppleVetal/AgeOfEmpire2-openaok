@@ -9,6 +9,7 @@
 #include "ecs/Walls.h"
 
 #include <algorithm>
+#include <string_view>
 #include <vector>
 
 #include "core/ConfigManager.h"
@@ -168,8 +169,13 @@ void SpawnArt(entt::registry& registry, entt::entity building) {
             }
             if (art.Valid()) break;
         }
-        // None by name -- a Wonder, each civilisation's own, or a scenario's
-        // pavilion -- is the maker's own standing graphic in the dat.
+        // Суффиксы WNDR0NN из таблиц цивилизаций empires2.dat, начиная с Бриттов.
+        constexpr std::string_view wonderStyles = " BRHUJZYPSTINL";
+        if (!art.Valid() && unit_id == 276 && civ > 0 && static_cast<std::size_t>(civ) < wonderStyles.size())
+        {
+          art.body = cfg.GetGraphicByName(std::string("WNDR0NN") + wonderStyles[civ]).graphic_id;
+        }
+        // Если отдельного имени нет, используем графику строителя из dat.
         if (!art.Valid()) {
             for (int candidate : {art_unit, unit_id}) {
                 const R::UnitRules* rules = Players::UnitOf(registry, maker, candidate);
@@ -413,13 +419,13 @@ int PieceGraphic(const entt::registry& registry, Core::PlayerId owner,
     if (piece.counterpart_of >= 0) {
         const auto other = cfg.GetCounterpartGraphic(
             Players::ArtOf(registry, owner, piece.counterpart_of));
-        if (other.Valid()) return other.slp_id;
+        if (other.Valid()) return cfg.architecturalGraphic(other.graphic_id, CivOf(registry, owner)).slp_id;
         return piece.slp_id;
     }
     if (piece.unit_id >= 0) {
         const auto gfx = cfg.GetUnitGraphicById(
             Players::ArtOf(registry, owner, piece.unit_id), "idle_graphic0");
-        if (gfx.Valid()) return gfx.slp_id;
+        if (gfx.Valid()) return cfg.architecturalGraphic(gfx.graphic_id, CivOf(registry, owner)).slp_id;
     }
     return piece.slp_id;
 }

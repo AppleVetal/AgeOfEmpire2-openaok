@@ -86,7 +86,14 @@ function compose(i){
  const img=PNG.sync.write(png);
  return {id:i,name:u.name,w,h,x0,y0,size:r[i].clearance,slp:parts.map(p=>p.id),url:"data:image/png;base64,"+img.toString('base64')}
 }
-module.exports={frame};
+// Базовый слой без тени и анимации флага. У стен каждый ракурс хранится отдельным кадром.
+function barrierFrame(id,arch,angle=0){
+ const graphic=g[Object.values(art[id])[0][arch].body];
+ const image=frame(graphic.slp_id,angle*graphic.frame_count);
+ if(!image||angle>=graphic.angle_count)throw Error('Missing barrier frame '+[id,arch,angle]);
+ return image;
+}
+module.exports={frame,barrierFrame,art,graphics:g};
 if(require.main===module){
 const list=ids.map(compose);
 fs.writeFileSync('originals.json',JSON.stringify(list));
