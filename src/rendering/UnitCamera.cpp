@@ -16,6 +16,7 @@
 #include "EntityRenderer.h"
 #include "Ground.h"
 #include "Messages.h"
+#include "PovBridges.h"
 #include "PovCliffs.h"
 #include "TerrainRenderer.h"
 #include "Text.h"
@@ -26,6 +27,8 @@
 #include "core/IsometricMath.h"
 #include "ecs/components/PartOf.h"
 #include "ecs/BuildingGeometry.h"
+#include "ecs/Flight.h"
+#include "ecs/Navigation.h"
 #include "ecs/Players.h"
 #include "ecs/Selection.h"
 #include "ecs/Walls.h"
@@ -124,6 +127,36 @@ namespace Rendering
               prev.y.ToFloat() + (now.y.ToFloat() - prev.y.ToFloat()) * alpha};
     }
 
+    // Настил нужен ещё до установки камеры, в том числе когда центр пролёта за спиной.
+    void collectBridges(const entt::registry& registry, const Physics::Grid& grid, SDL_FPoint at,
+                        std::vector<pov_bridges::Span>& spans)
+    {
+      const auto player = Core::LocalPlayer();
+      registry.view<const components::Identity>().each([&](entt::entity entity, const auto& identity)
+      {
+        if (!pov_bridges::isBridge(identity.unit_id)) return;
+        const auto* transform = registry.try_get<components::Transform>(entity);
+        if (!transform || registry.any_of<components::Dying, components::Corpse>(entity)) return;
+        const auto p = position(*transform, 1.0f);
+        if (std::abs(p.x - at.x) > range + 12 || std::abs(p.y - at.y) > range + 12 ||
+            !ECS::Vision::Shows(registry, player, entity)) return;
+        spans.push_back({identity.unit_id, p.x, p.y, Ground::HeightPx(grid, p.x, p.y) / pixelsPerTile});
+      });
+    }
+
+    float surfaceHeight(const std::vector<pov_bridges::Span>& spans, const Physics::Grid& grid, float x, float y)
+    {
+      float z = Ground::HeightPx(grid, x, y) / pixelsPerTile;
+      for (const auto& span : spans) z = std::max(z, span.surface(x, y, z));
+      return z;
+    }
+
+    bool isLandUnit(const entt::registry& registry, const Physics::Grid& grid, entt::entity entity)
+    {
+      return registry.all_of<components::Animation>(entity) && !ECS::flight::isFlying(registry, entity) &&
+        Physics::BaseLayer(ECS::Navigation::LayerOf(registry, grid, entity)) == Physics::kLand;
+    }
+
     // Высоту глаз оцениваем по первому кадру покоя, чтобы шаги не раскачивали камеру.
     float eyeHeight(const entt::registry& registry, entt::entity unit, const components::Sprite& sprite)
     {
@@ -183,7 +216,7 @@ namespace Rendering
       }
 
       void place(SDL_FPoint at, float z, const Orbit& orbit, const Physics::Grid& grid,
-                 const ECS::Vision::Map* vision)
+                 const ECS::Vision::Map* vision, const std::vector<pov_bridges::Span>& spans)
       {
         const bool inspect = orbit.m_focus != entt::null;
         const float offset = inspect ? 0.0f : 0.195f;
@@ -202,7 +235,7 @@ namespace Rendering
           const int tx = static_cast<int>(std::floor(x + 0.5f));
           const int ty = static_cast<int>(std::floor(y + 0.5f));
           if (!grid.InBounds(tx, ty) || !ECS::Vision::Explored(vision, Core::LocalPlayer(), tx, ty)) continue;
-          const float ground = Ground::HeightPx(grid, x, y) / pixelsPerTile;
+          const float ground = surfaceHeight(spans, grid, x, y);
           rise = std::max(rise, (ground - z) / fraction + 0.65f);
         }
         m_z = z + rise;
@@ -656,6 +689,7 @@ namespace Rendering
       entt::entity m_unit;
       float m_alpha;
       bool m_anchorBuildings;
+      const std::vector<pov_bridges::Span>& m_spans;
       BuildingSprites& m_buildings;
       SDL_Point m_pick;
       entt::entity& m_picked;
@@ -676,7 +710,8 @@ namespace Rendering
         const auto* sprite = m_registry.try_get<components::Sprite>(item.m_entity);
         const int piece = ECS::Walls::IsWall(item.m_structure) && sprite ?
                           std::clamp<int>(sprite->heading / 32, 0, 4) : 0;
-        const bool blocks = isForeground && std::abs(m_camera.side(item.m_x, item.m_y)) <
+        const bool blocks = isForeground && !pov_bridges::isBridge(item.m_structure) &&
+                            std::abs(m_camera.side(item.m_x, item.m_y)) <
                             0.52f * ECS::Buildings::FootprintTiles(item.m_structure) + 0.35f;
         const Uint8 opacity = item.m_root == m_focus ? 255 : blocks ? 64 : distanceAlpha(item.m_depth);
         if (opacity == 0) return true;
@@ -812,7 +847,9 @@ namespace Rendering
           const float x = origin.x + ox, y = origin.y + oy;
           const float depth = m_camera.depth(x, y);
           const float dist = m_camera.distance(x, y, Ground::HeightPx(m_grid, x, y) / pixelsPerTile);
-          if (dist < 0.45f || depth > range || std::abs(m_camera.side(x, y)) > dist + 4.0f) return;
+          const bool isBridge = m_anchorBuildings && pov_bridges::isBridge(id);
+          if (dist < (isBridge ? -2.0f : 0.45f) || depth > range ||
+              std::abs(m_camera.side(x, y)) > dist + 4.0f) return;
 
           // Смещения в исходной изометрии нужны только для плоского варианта.
           const float dx = at.x - origin.x, dy = at.y - origin.y;
@@ -824,14 +861,35 @@ namespace Rendering
                            isBuilding ? id : -1, enableSmoothing});
         });
         if (!cliffs.empty() && !drawCliffs(renderer, cliffLayer)) return false;
-        std::sort(items.begin(), items.end(), farther);
+        // Настил лежит под юнитами. При взгляде сбоку глубина центров одинакова,
+        // поэтому порядок стыкующихся пролётов задаёт расстояние до камеры.
+        auto objects = items.begin();
+        if (m_anchorBuildings)
+        {
+          objects = std::partition(items.begin(), items.end(), [](const Item& item)
+          {
+            return pov_bridges::isBridge(item.m_structure);
+          });
+          const auto distanceSquared = [&](const Item& item)
+          {
+            const float dx = item.m_x - m_camera.m_eye.x, dy = item.m_y - m_camera.m_eye.y;
+            return dx * dx + dy * dy;
+          };
+          std::sort(items.begin(), objects, [&](const Item& a, const Item& b)
+          {
+            return distanceSquared(a) > distanceSquared(b);
+          });
+        }
+        std::sort(objects, items.end(), farther);
         const auto at = position(m_registry.get<components::Transform>(m_unit), m_alpha);
         const float subjectDepth = m_camera.depth(at.x, at.y);
         for (std::size_t i = 0; i < items.size();)
         {
           const auto& item = items[i];
           const auto entity = item.m_entity;
-          const float ground = Ground::HeightPx(m_grid, item.m_x, item.m_y) / pixelsPerTile;
+          const bool hasDeck = !m_spans.empty() && item.m_structure < 0 && isLandUnit(m_registry, m_grid, entity);
+          const float ground = hasDeck ? surfaceHeight(m_spans, m_grid, item.m_x, item.m_y) :
+                                         Ground::HeightPx(m_grid, item.m_x, item.m_y) / pixelsPerTile;
           if (entity == m_unit) drawShadow(renderer, m_camera.project(item.m_x, item.m_y, ground));
           const auto* sprite = m_registry.try_get<components::Sprite>(entity);
           const auto projected = m_camera.project(item.m_x, item.m_y, ground + (sprite ? sprite->lift_px / pixelsPerTile : 0));
@@ -953,6 +1011,7 @@ namespace Rendering
     Core::UnitControl m_control;
     bool m_isReady = false;
     std::vector<Item> m_items;
+    std::vector<pov_bridges::Span> m_spans;
     std::optional<PovProjection> m_previousCamera;
     pov_cliffs::Layer m_cliffs;
     Billboard m_object;
@@ -1177,7 +1236,11 @@ namespace Rendering
         m_orbit.m_distance = 4.15f - 1.0f * m_tour.rise();
       }
       m_lastFocus = building;
-      const float z = Ground::HeightPx(grid, at.x, at.y) / pixelsPerTile + lift;
+      m_spans.clear();
+      if (m_anchorBuildings) collectBridges(registry, grid, at, m_spans);
+      const bool hasDeck = focus == entt::null && !m_spans.empty() && isLandUnit(registry, grid, selected);
+      const float z = (hasDeck ? surfaceHeight(m_spans, grid, at.x, at.y) :
+                                Ground::HeightPx(grid, at.x, at.y) / pixelsPerTile) + lift;
       Camera camera{size, m_yaw + look().m_offset};
       const auto* vision = ECS::Vision::MapOf(registry);
       const bool allowTilt = !m_firstPerson && focus == entt::null && !m_orbit.m_overhead && !m_tour.active();
@@ -1193,7 +1256,7 @@ namespace Rendering
           const float manual = std::max(0.0f, orbit.m_look.m_elevation - Orbit{}.m_look.m_elevation);
           orbit.m_look.m_elevation += maxTilt * m_cliffTilt * std::max(0.0f, 1.0f - manual / (2 * maxTilt));
         }
-        camera.place(at, z, orbit, grid, vision);
+        camera.place(at, z, orbit, grid, vision, m_spans);
       }
       // Ракурс сравниваем с предыдущим кадром этого окна, а не соседней камеры.
       camera.m_allowCache = m_previousCamera && m_previousCamera->isSameView(camera);
@@ -1201,7 +1264,7 @@ namespace Rendering
       drawSky(renderer, camera);
       if (!drawTerrain(renderer, camera, grid, vision, m_items, terrain)) return false;
       entt::entity picked = entt::null;
-      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, frame.m_buildings,
+      const Scene scene{registry, grid, camera, selected, alpha, m_anchorBuildings, m_spans, frame.m_buildings,
                         framePoint(m_pick, size), picked, focus, camera.depth(at.x, at.y), m_tour,
                         m_tour.animationMs(m_lastDraw), m_targets,
                         m_manualHeading ? static_cast<uint8_t>(std::lround(m_yaw / headingStep)) : -1};

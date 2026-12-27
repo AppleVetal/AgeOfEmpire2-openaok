@@ -1,5 +1,7 @@
 ﻿#include "BuildingModels.h"
 
+#include "PovBridges.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -48,7 +50,46 @@ namespace Rendering::building_models
       return p;
     }
 
-    bool decode(Block& block, std::uint32_t size, int piece, Model& mesh)
+    // Модели подогнаны под разные изометрические кадры. Привязываем к сетке
+    // сам настил (самую большую горизонтальную грань), а не выступы устоев.
+    bool fitBridge(Model& mesh, int id)
+    {
+      const bool isAlongX = pov_bridges::isAlongX(id);
+      float area = 0, top = 0, halfLength = 0, halfWidth = 0;
+      for (const auto& face : mesh.m_faces)
+      {
+        const auto& a = face.m_corner[0].m_point;
+        const auto& b = face.m_corner[1].m_point;
+        const auto& c = face.m_corner[2].m_point;
+        if (a.z != b.z || a.z != c.z || a.z <= 0) continue;
+        const float size = std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+        if (size < area || (size == area && a.z <= top)) continue;
+        area = size;
+        top = a.z;
+        const float x = std::max({std::abs(a.x), std::abs(b.x), std::abs(c.x)});
+        const float y = std::max({std::abs(a.y), std::abs(b.y), std::abs(c.y)});
+        halfLength = isAlongX ? x : y;
+        halfWidth = isAlongX ? y : x;
+      }
+      if (area <= 0 || halfLength <= 0 || halfWidth <= 0) return false;
+      for (auto& face : mesh.m_faces)
+      {
+        for (auto& vertex : face.m_corner)
+        {
+          auto& p = vertex.m_point;
+          auto& along = isAlongX ? p.x : p.y;
+          auto& across = isAlongX ? p.y : p.x;
+          along = std::clamp(along / halfLength, -1.0f, 1.0f) * pov_bridges::halfLength;
+          across *= pov_bridges::halfWidth / halfWidth;
+          const float deck = pov_bridges::height(id, along);
+          // Основание остаётся на земле, парапеты сохраняют высоту над въездом.
+          p.z = p.z < top ? p.z * (deck / top) : deck + (p.z - top);
+        }
+      }
+      return true;
+    }
+
+    bool decode(Block& block, std::uint32_t size, int id, int piece, Model& mesh)
     {
       static_assert(sizeof(float) == 4);
       std::uint32_t count, pixels;
@@ -57,7 +98,6 @@ namespace Rendering::building_models
       mesh.m_faces.reserve(count);
       mesh.m_texels.resize(pixels);
       std::uint32_t offset = 0;
-      std::array<Point, 4> peaks{};
       for (std::uint32_t i = 0; i < count; ++i)
       {
         float values[10];
@@ -83,15 +123,24 @@ namespace Rendering::building_models
           // Проектор обычных материалов измеряет UV в плитках по 64 пикселя.
           tri.m_corner[j] = {p, (j == 0 ? 0.0f : j == 1 ? 1.0f : values[9]) * w / 64.0f,
                              j == 2 ? h / 64.0f : 0.0f};
-          if (isSmoke) continue;
+        }
+        mesh.m_faces.push_back(tri);
+      }
+      if (offset != pixels || (pov_bridges::isBridge(id) && !fitBridge(mesh, id))) return false;
+      std::array<Point, 4> peaks{};
+      for (const auto& tri : mesh.m_faces)
+      {
+        if (tri.m_isSmoke) continue;
+        for (const auto& vertex : tri.m_corner)
+        {
+          const auto& p = vertex.m_point;
           mesh.m_radius = std::max(mesh.m_radius, std::max(std::abs(p.x), std::abs(p.y)));
           mesh.m_top = std::max(mesh.m_top, p.z);
           auto& peak = peaks[(p.x >= 0 ? 1 : 0) + (p.y >= 0 ? 2 : 0)];
           if (p.z > peak.z) peak = p;
         }
-        mesh.m_faces.push_back(tri);
       }
-      if (offset != pixels || mesh.m_top <= 0) return false;
+      if (mesh.m_top <= 0) return false;
       for (auto p : peaks)
       {
         if (p.z > 0) mesh.m_attachments.push_back({p.x, p.y, p.z * 0.85f});
@@ -120,7 +169,7 @@ namespace Rendering::building_models
       Block block(size);
       file.seekg(start);
       Model mesh;
-      if (!block.read(file) || !decode(block, size, piece, mesh)) return false;
+      if (!block.read(file) || !decode(block, size, id, piece, mesh)) return false;
       // Необязательная запись ROT1 между блоками. Номер проверяем отдельно,
       // потому что несколько игровых типов могут использовать одну сетку.
       constexpr std::uint32_t rotorTag = 0x31544f52;
