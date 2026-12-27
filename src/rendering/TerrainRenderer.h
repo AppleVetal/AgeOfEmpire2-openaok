@@ -1,6 +1,8 @@
-#pragma once
+﻿#pragma once
 #include <SDL2/SDL.h>
 #include "ecs/Simulation.h"
+#include <array>
+#include <memory>
 #include <string>
 #include <cstdint>
 #include <unordered_map>
@@ -17,6 +19,7 @@ struct TerrainChunk {
     uint64_t last_used = 0;   // frame counter, for eviction
 };
 
+// Рисует изометрическую карту и предоставляет текстуры клеток для обоих видов.
 class TerrainRenderer {
 public:
     static void DrawTerrain(ECS::Simulation& sim, Renderer& renderer, SDL_Renderer* sdl_r);
@@ -55,6 +58,30 @@ public:
     static std::unordered_map<uint64_t, TerrainChunk> chunks;
     
     static void InvalidateChunks();
+};
+
+// Хранит плоские текстуры участков с переходами для проекции на рельеф в POV.
+class PovTerrain
+{
+public:
+  bool getTile(SDL_Renderer* renderer, const Physics::Grid& grid, int x, int y, TerrainRenderer::TerrainTile& art);
+
+private:
+  static constexpr int side = TerrainRenderer::CHUNK_SIZE;
+  using Surface = std::array<Core::TerrainType, (side + 2) * (side + 2)>;
+
+  // Снимок включает соседей по периметру, от которых зависят краевые маски.
+  struct Chunk
+  {
+    std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> m_texture{nullptr, SDL_DestroyTexture};
+    Surface m_surface{};
+    uint32_t m_revision = 0;
+    uint64_t m_lastUsed = 0;
+  };
+
+  bool bake(SDL_Renderer* renderer, int left, int top, Chunk& chunk);
+  std::unordered_map<uint64_t, Chunk> m_chunks;
+  uint64_t m_use = 0;
 };
 
 } // namespace Rendering

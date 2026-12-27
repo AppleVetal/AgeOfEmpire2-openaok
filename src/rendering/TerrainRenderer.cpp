@@ -173,12 +173,22 @@ void MaskBlends(SDL_Renderer* sdl_r, SDL_Texture* masks, const std::vector<Blend
     }
 }
 
-// Draws blends [first, first + count) of the sheet over a tile at `dest`.
-void DrawBlends(SDL_Renderer* sdl_r, size_t first, size_t count, const SDL_FRect& dest) {
-    for (size_t i = first; i < first + count && i < static_cast<size_t>(kBlendSlots); ++i) {
-        const SDL_Rect slot = BlendSlot(i);
-        SDL_RenderCopyF(sdl_r, g_blend_sheet, &slot, &dest);
-    }
+// Под масками всегда рисуем основу, в том числе для воды.
+bool drawBlendedTile(SDL_Renderer* renderer, const TerrainRenderer::TerrainTile& art,
+                     std::size_t first, std::size_t count, const SDL_FRect& dest)
+{
+  if (art.atlas)
+  {
+    SDL_SetTextureColorMod(art.atlas, 255, 255, 255);
+    SDL_SetTextureAlphaMod(art.atlas, 255);
+    if (SDL_RenderCopyF(renderer, art.atlas, &art.src, &dest) != 0) return false;
+  }
+  for (std::size_t i = first; i < first + count && i < static_cast<std::size_t>(kBlendSlots); ++i)
+  {
+    const auto slot = BlendSlot(i);
+    if (SDL_RenderCopyF(renderer, g_blend_sheet, &slot, &dest) != 0) return false;
+  }
+  return true;
 }
 
 } // namespace
@@ -197,8 +207,9 @@ static Core::TerrainType TerrainAt(const Physics::Grid& grid, int x, int y) {
 
 // The blends drawn over a tile, in order: each higher-priority terrain
 // touching it, through the masks its neighbours' pattern picks.
+template<typename TTerrainAt>
 static void CollectBlends(
-    const Physics::Grid& grid,
+    TTerrainAt terrainAt,
     int x, int y,
     Core::TerrainType my_terrain,
     std::vector<Blend>& out)
@@ -212,9 +223,8 @@ static void CollectBlends(
     for (int n = 0; n < 8; ++n) {
         const int nx = x + kNeighbourDx[n];
         const int ny = y + kNeighbourDy[n];
-        if (!grid.InBounds(nx, ny)) continue;
-        const Core::TerrainType nt = TerrainAt(grid, nx, ny);
-        if (GetTerrainPriority(nt) <= my_prio) continue;
+        const auto nt = terrainAt(nx, ny);
+        if (nt == Core::TerrainType::COUNT || GetTerrainPriority(nt) <= my_prio) continue;
         auto* end = influences + influence_count;
         auto* it = std::find_if(influences, end, [nt](const auto& p) { return p.first == nt; });
         if (it == end) influences[influence_count++] = {nt, uint8_t(1u << n)};
@@ -370,10 +380,120 @@ static RenderState Save(SDL_Renderer* sdl_r) {
     return state;
 }
 
-static void Restore(SDL_Renderer* sdl_r, const RenderState& state) {
-    SDL_SetRenderTarget(sdl_r, state.target);
+static bool Restore(SDL_Renderer* sdl_r, const RenderState& state) {
+    if (SDL_SetRenderTarget(sdl_r, state.target) != 0) return false;
     SetZoom(sdl_r, state.zoom);
-    SDL_SetRenderDrawBlendMode(sdl_r, state.mode);
+    return SDL_SetRenderDrawBlendMode(sdl_r, state.mode) == 0;
+}
+
+bool PovTerrain::bake(SDL_Renderer* renderer, int left, int top, Chunk& chunk)
+{
+  // Основа и соседи берутся из одного снимка Ground::SeenGrid, независимо от кадра 2D.
+  const auto terrainAt = [&](int x, int y)
+  {
+    return chunk.m_surface[(y - top + 1) * (side + 2) + (x - left + 1)];
+  };
+  // Как на склонах в 2D, собираем ромбы до проекции. Положение в атласе
+  // зависит только от координат клетки, даже у неполного участка на краю карты.
+  static std::vector<Blend> blends;
+  blends.clear();
+  auto* masks = BlendMasks();
+  std::array<std::size_t, side * side + 1> first{};
+  for (int i = 0; i < side * side; ++i)
+  {
+    const int x = left + i % side;
+    const int y = top + i / side;
+    const auto type = terrainAt(x, y);
+    if (masks && type != Core::TerrainType::COUNT)
+      CollectBlends(terrainAt, x, y, type, blends);
+    first[i + 1] = blends.size();
+  }
+  if (blends.empty())
+  {
+    chunk.m_texture.reset();
+    return true;
+  }
+
+  auto* sheet = BlendSheet(renderer);
+  if (!sheet) return false;
+  if (!chunk.m_texture)
+  {
+    chunk.m_texture.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET,
+                                            side * (kHillW + kHillGap), side * (kHillH + kHillGap)));
+    if (!chunk.m_texture || SDL_SetTextureBlendMode(chunk.m_texture.get(), SDL_BLENDMODE_BLEND) != 0)
+      return false;
+  }
+
+  const auto saved = Save(renderer);
+  SDL_Color color{};
+  if (SDL_GetRenderDrawColor(renderer, &color.r, &color.g, &color.b, &color.a) != 0) return false;
+  if (SDL_SetRenderTarget(renderer, sheet) != 0) return false;
+  SetZoom(renderer, 1.0f);
+  MaskBlends(renderer, masks, blends);
+  bool isOk = SDL_SetRenderTarget(renderer, chunk.m_texture.get()) == 0;
+  if (isOk)
+  {
+    SetZoom(renderer, 1.0f);
+    isOk = SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0) == 0 && SDL_RenderClear(renderer) == 0;
+    for (int i = 0; isOk && i < side * side; ++i)
+    {
+      const int x = left + i % side;
+      const int y = top + i / side;
+      const auto type = terrainAt(x, y);
+      if (type == Core::TerrainType::COUNT) continue;
+      const auto tile = TerrainRenderer::GetTerrainTile(type, x, y);
+      const auto slot = HillSlot(i);
+      const SDL_FRect dest{static_cast<float>(slot.x), static_cast<float>(slot.y),
+                           static_cast<float>(slot.w), static_cast<float>(slot.h)};
+      isOk = drawBlendedTile(renderer, tile, first[i], first[i + 1] - first[i], dest);
+    }
+  }
+  const bool isRestored = Restore(renderer, saved);
+  return SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a) == 0 && isRestored && isOk;
+}
+
+bool PovTerrain::getTile(SDL_Renderer* renderer, const Physics::Grid& grid, int x, int y,
+                         TerrainRenderer::TerrainTile& art)
+{
+  const auto key = ChunkKey(x / side, y / side, false);
+  auto [it, isNew] = m_chunks.try_emplace(key);
+  auto& chunk = it->second;
+  chunk.m_lastUsed = ++m_use;
+  if (m_chunks.size() > kMaxLiveChunks)
+  {
+    const auto oldest = std::min_element(m_chunks.begin(), m_chunks.end(), [](const auto& a, const auto& b)
+    {
+      return a.second.m_lastUsed < b.second.m_lastUsed;
+    });
+    m_chunks.erase(oldest);
+  }
+
+  // Изменение грунта вдалеке не требует перерисовки видимых переходов.
+  const auto revision = Ground::SeenRevision();
+  if (isNew || chunk.m_revision != revision)
+  {
+    const int left = x - x % side;
+    const int top = y - y % side;
+    Surface surface;
+    std::size_t index = 0;
+    for (int ty = top - 1; ty <= top + side; ++ty)
+      for (int tx = left - 1; tx <= left + side; ++tx)
+        surface[index++] = grid.InBounds(tx, ty) ? grid.GetTile(tx, ty).terrain : Core::TerrainType::COUNT;
+    if (isNew || surface != chunk.m_surface)
+    {
+      chunk.m_surface = surface;
+      if (!bake(renderer, left, top, chunk))
+      {
+        m_chunks.erase(it);
+        return false;
+      }
+    }
+    chunk.m_revision = revision;
+  }
+
+  if (chunk.m_texture) art = {chunk.m_texture.get(), HillSlot((y % side) * side + x % side)};
+  else art = TerrainRenderer::GetTerrainTile(grid.GetTile(x, y).terrain, x, y);
+  return true;
 }
 
 // Draws one chunk's tiles and blend overlays at full size into `target`, the
@@ -407,6 +527,10 @@ static void Compose(SDL_Renderer* sdl_r, const Physics::Grid& grid, int cx, int 
     SDL_Texture* masks = BlendMasks();
     SDL_Texture* blend_sheet = masks != nullptr ? BlendSheet(sdl_r) : nullptr;
     SDL_Texture* hill_sheet = HillSheet(sdl_r);
+    const auto terrainAt = [&](int x, int y)
+    {
+      return grid.InBounds(x, y) ? TerrainAt(grid, x, y) : Core::TerrainType::COUNT;
+    };
     int hills = 0;
     for (int y = start_y; y < end_y; ++y) {
         for (int x = start_x; x < end_x; ++x) {
@@ -420,7 +544,7 @@ static void Compose(SDL_Renderer* sdl_r, const Physics::Grid& grid, int cx, int 
                       Ground::CornerLevel(grid, x + 1, y + 1) == 0.0f && Ground::CornerLevel(grid, x, y + 1) == 0.0f &&
                       tile.elevation == 0);
             if (blend_sheet != nullptr) {
-                CollectBlends(grid, x, y, l.flat ? terrain : tile.terrain, blends);
+                CollectBlends(terrainAt, x, y, l.flat ? terrain : tile.terrain, blends);
             }
             l.blend_count = blends.size() - l.first_blend;
             if (!l.flat) l.hill = HillSlot(hills++);
@@ -444,12 +568,7 @@ static void Compose(SDL_Renderer* sdl_r, const Physics::Grid& grid, int cx, int 
             if (l.flat) continue;
             const SDL_FRect at = {static_cast<float>(l.hill.x), static_cast<float>(l.hill.y),
                                   static_cast<float>(tw), static_cast<float>(th)};
-            if (l.art.atlas) {
-                SDL_SetTextureColorMod(l.art.atlas, 255, 255, 255);
-                SDL_SetTextureAlphaMod(l.art.atlas, 255);
-                SDL_RenderCopyF(sdl_r, l.art.atlas, &l.art.src, &at);
-            }
-            DrawBlends(sdl_r, l.first_blend, l.blend_count, at);
+            drawBlendedTile(sdl_r, l.art, l.first_blend, l.blend_count, at);
         }
     }
 
@@ -471,14 +590,7 @@ static void Compose(SDL_Renderer* sdl_r, const Physics::Grid& grid, int cx, int 
                 std::round(oy),
                 static_cast<float>(tw), static_cast<float>(th)
             };
-            // Every tile gets an opaque base, including water, so blend
-            // overlays always paint onto something.
-            if (l.art.atlas) {
-                SDL_SetTextureColorMod(l.art.atlas, 255, 255, 255);
-                SDL_SetTextureAlphaMod(l.art.atlas, 255);
-                SDL_RenderCopyF(sdl_r, l.art.atlas, &l.art.src, &dest);
-            }
-            DrawBlends(sdl_r, l.first_blend, l.blend_count, dest);
+            drawBlendedTile(sdl_r, l.art, l.first_blend, l.blend_count, dest);
             continue;
         }
 
