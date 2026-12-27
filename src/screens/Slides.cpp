@@ -1,5 +1,6 @@
-#include "Slides.h"
+﻿#include "Slides.h"
 
+#include "core/Strings.h"
 #include "hal/Audio.h"
 #include "hal/GraphicCache.h"
 #include "hal/SlpFile.h"
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace Screens::Slides {
@@ -115,27 +117,65 @@ bool LoadSlp(const std::string& path, HAL::DrsArchive& out) {
     return true;
 }
 
-// Windows-1252, as the scripts are written, to UTF-8 for the fonts.
-std::string Utf8(const std::string& text) {
-    static const uint16_t kHigh[32] = {
-        0x20AC, 0x81,   0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
-        0x2039, 0x0152, 0x8D,   0x017D, 0x8F,   0x90,   0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
-        0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D,   0x017E, 0x0178};
-    std::string out;
-    for (unsigned char c : text) {
-        uint32_t u = c >= 0x80 && c < 0xA0 ? kHigh[c - 0x80] : c;
-        if (u < 0x80) {
-            out += static_cast<char>(u);
-        } else if (u < 0x800) {
-            out += static_cast<char>(0xC0 | (u >> 6));
-            out += static_cast<char>(0x80 | (u & 0x3F));
-        } else {
-            out += static_cast<char>(0xE0 | (u >> 12));
-            out += static_cast<char>(0x80 | ((u >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (u & 0x3F));
-        }
+// В .MM нет метки кодировки. В заголовке кампаний из LANGUAGE.DLL
+// байты D0 и D1 начинают символы U+0400..U+047F в UTF-8.
+bool hasCyrillicCampaigns()
+{
+  constexpr int campaignsTitleId = 11242;
+  const auto& title = Core::Strings::Get(campaignsTitleId);
+  return title.find_first_of("\xD0\xD1") != std::string::npos;
+}
+
+// В Windows-1251 буквы А..я занимают непрерывный диапазон с 0xC0.
+uint32_t slideCodePoint(uint8_t c, bool isCyrillic) noexcept
+{
+  if (c < 0x80) return c;
+  if (isCyrillic)
+  {
+    static constexpr uint16_t windows1251[] = {
+      0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+      0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+      0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+      0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+      0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+      0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+      0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+      0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457};
+    return c < 0xC0 ? windows1251[c - 0x80] : 0x0410 + (c - 0xC0);
+  }
+
+  static constexpr uint16_t windows1252[] = {
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+  return c < 0xA0 ? windows1252[c - 0x80] : c;
+}
+
+std::string slideTextUtf8(std::string_view text, bool isCyrillic)
+{
+  std::string out;
+  out.reserve(text.size());
+  for (unsigned char c : text)
+  {
+    const uint32_t u = slideCodePoint(c, isCyrillic);
+    if (u < 0x80)
+    {
+      out += static_cast<char>(u);
     }
-    return out;
+    else if (u < 0x800)
+    {
+      out += static_cast<char>(0xC0 | (u >> 6));
+      out += static_cast<char>(0x80 | (u & 0x3F));
+    }
+    else
+    {
+      out += static_cast<char>(0xE0 | (u >> 12));
+      out += static_cast<char>(0x80 | ((u >> 6) & 0x3F));
+      out += static_cast<char>(0x80 | (u & 0x3F));
+    }
+  }
+  return out;
 }
 
 // The palette entry nearest a colour.
@@ -212,6 +252,7 @@ std::vector<Item> ReadScript(const std::string& path, const Look& look, int fade
     std::vector<Item> items;
     std::vector<uint8_t> bytes;
     if (!ReadAll(path, bytes)) return items;
+    const bool isCyrillic = hasCyrillicCampaigns();
     std::istringstream lines(std::string(bytes.begin(), bytes.end()));
     std::string line;
     while (std::getline(lines, line)) {
@@ -247,7 +288,7 @@ std::vector<Item> ReadScript(const std::string& path, const Look& look, int fade
         item.display = number(7);
         item.frame = number(8);
         const std::string str = words.size() > 9 ? words[9] : std::string{};
-        if (item.type == kText) item.text = Utf8(str);
+        if (item.type == kText) item.text = slideTextUtf8(str, isCyrillic);
         if (item.type == kSnd) item.sound = str;
         item.colour = SDL_Color{static_cast<uint8_t>(number(10)), static_cast<uint8_t>(number(11)),
                                 static_cast<uint8_t>(number(12)), 255};
