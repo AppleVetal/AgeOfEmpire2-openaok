@@ -1,12 +1,15 @@
 ﻿#include "BuildingModels.h"
 
 #include "PovBridges.h"
+#include "ecs/BuildingGeometry.h"
+#include "ecs/Walls.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <utility>
 
 namespace Rendering::building_models
@@ -44,10 +47,52 @@ namespace Rendering::building_models
 
     Point orientWall(Point p, int piece)
     {
-      if (piece == 1) return {p.y, -p.x, p.z};
-      if (piece == 3) return {p.y + p.x * 0.707107f, -p.y + p.x * 0.707107f, p.z};
-      if (piece == 4) return {p.y + p.x * 0.707107f, p.y - p.x * 0.707107f, p.z};
+      if (piece == ECS::Walls::kAlongX) return {p.y, -p.x, p.z};
+      if (piece == ECS::Walls::kAcross) return {p.y + p.x * 0.707107f, -p.y + p.x * 0.707107f, p.z};
+      if (piece == ECS::Walls::kDown) return {p.y + p.x * 0.707107f, p.y - p.x * 0.707107f, p.z};
       return p;
+    }
+
+    // Каталог подогнан под изометрические кадры. Совмещаем середины секций
+    // с сеткой до поворота, сохраняя толщину стены между столбами.
+    bool fitBarrier(Model& mesh, int id, int piece)
+    {
+      // Край кладки определяем по основанию, чтобы нависающий карниз
+      // городской стены не укорачивал её секции и угловые столбы.
+      constexpr float limit = std::numeric_limits<float>::max();
+      Point low{limit, limit, 0}, high{-limit, -limit, 0};
+      for (const auto& face : mesh.m_faces)
+      {
+        for (const auto& vertex : face.m_corner)
+        {
+          const auto& p = vertex.m_point;
+          if (p.z > 0) continue;
+          low.x = std::min(low.x, p.x);
+          low.y = std::min(low.y, p.y);
+          high.x = std::max(high.x, p.x);
+          high.y = std::max(high.y, p.y);
+        }
+      }
+      if (high.x - low.x < 0.0001f || high.y - low.y < 0.0001f) return false;
+      const auto middle = (low + high) * 0.5f;
+      const auto area = ECS::Buildings::FootprintOf(id);
+      const bool isGate = ECS::Walls::IsGate(id);
+      // Небольшой нахлёст закрывает стыки при растеризации отдельных моделей.
+      constexpr float overlap = 0.02f;
+      const float scaleX = isGate || piece == ECS::Walls::kPost ?
+        (area.x.high - area.x.low + 1 + overlap) / (high.x - low.x) : 1.0f;
+      const float scaleY = (area.y.high - area.y.low + 1 + overlap) / (high.y - low.y);
+      for (auto& face : mesh.m_faces)
+      {
+        for (auto& vertex : face.m_corner)
+        {
+          auto& p = vertex.m_point;
+          p.x = (p.x - middle.x) * scaleX;
+          p.y = (p.y - middle.y) * scaleY;
+          if (!isGate) p = orientWall(p, piece);
+        }
+      }
+      return true;
     }
 
     // Модели подогнаны под разные изометрические кадры. Привязываем к сетке
@@ -119,7 +164,7 @@ namespace Rendering::building_models
         for (int j = 0; j < 3; ++j)
         {
           const auto* v = values + j * 3;
-          const auto p = orientWall({v[0], v[1], v[2]}, piece);
+          const Point p{v[0], v[1], v[2]};
           // Проектор обычных материалов измеряет UV в плитках по 64 пикселя.
           tri.m_corner[j] = {p, (j == 0 ? 0.0f : j == 1 ? 1.0f : values[9]) * w / 64.0f,
                              j == 2 ? h / 64.0f : 0.0f};
@@ -127,6 +172,7 @@ namespace Rendering::building_models
         mesh.m_faces.push_back(tri);
       }
       if (offset != pixels || (pov_bridges::isBridge(id) && !fitBridge(mesh, id))) return false;
+      if ((ECS::Walls::IsWall(id) || ECS::Walls::IsGate(id)) && !fitBarrier(mesh, id, piece)) return false;
       std::array<Point, 4> peaks{};
       for (const auto& tri : mesh.m_faces)
       {

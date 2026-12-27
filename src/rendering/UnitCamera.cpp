@@ -127,6 +127,14 @@ namespace Rendering
               prev.y.ToFloat() + (now.y.ToFloat() - prev.y.ToFloat()) * alpha};
     }
 
+    // В 2D смещения ворот уже включены в слои спрайта. В POV вся модель
+    // привязана к середине занимаемых клеток, в том числе в тумане войны.
+    SDL_FPoint gateOffset(int id)
+    {
+      const auto area = ECS::Buildings::FootprintOf(id);
+      return {(area.x.low + area.x.high) * 0.5f, (area.y.low + area.y.high) * 0.5f};
+    }
+
     // Настил нужен ещё до установки камеры, в том числе когда центр пролёта за спиной.
     void collectBridges(const entt::registry& registry, const Physics::Grid& grid, SDL_FPoint at,
                         std::vector<pov_bridges::Span>& spans)
@@ -707,14 +715,19 @@ namespace Rendering
         const auto team = HAL::GraphicCache::Get().GetPlayerColor(player);
         const auto* building = isFogged ? nullptr : m_registry.try_get<components::Building>(item.m_root);
         const auto* gate = isFogged ? nullptr : m_registry.try_get<components::Gate>(item.m_root);
-        const auto* sprite = m_registry.try_get<components::Sprite>(item.m_entity);
-        const int piece = ECS::Walls::IsWall(item.m_structure) && sprite ?
-                          std::clamp<int>(sprite->heading / 32, 0, 4) : 0;
         const bool blocks = isForeground && !pov_bridges::isBridge(item.m_structure) &&
                             std::abs(m_camera.side(item.m_x, item.m_y)) <
                             0.52f * ECS::Buildings::FootprintTiles(item.m_structure) + 0.35f;
         const Uint8 opacity = item.m_root == m_focus ? 255 : blocks ? 64 : distanceAlpha(item.m_depth);
         if (opacity == 0) return true;
+        int piece = 0;
+        if (ECS::Walls::IsWall(item.m_structure))
+        {
+          // У стен без базового SLP направление задают соседние клетки.
+          const auto* sprite = m_registry.try_get<components::Sprite>(item.m_entity);
+          piece = sprite ? std::clamp<int>(sprite->heading / 32, ECS::Walls::kAlongY, ECS::Walls::kDown) :
+                           ECS::Walls::PieceOf(m_registry, item.m_root);
+        }
         const int artId = building ? ECS::Players::ArtOf(m_registry, player, item.m_structure) : item.m_structure;
         const bool site = building && building->state == components::BuildingState::UnderConstruction;
         const BuildingPose pose{artId, piece, item.m_x, item.m_y, ground, {team.r, team.g, team.b, 255},
@@ -842,13 +855,18 @@ namespace Rendering
             return;
           }
           if (sprite && !isBuilding && !memory && entity != m_unit && EntityRenderer::OnGround(sprite->slp_id)) return;
-          float ox = 0, oy = 0;
-          if (isBuilding && !memory) EntityRenderer::ArtOffset(m_registry, root, ox, oy);
-          const float x = origin.x + ox, y = origin.y + oy;
+          const bool isGate = m_anchorBuildings && isBuilding && ECS::Walls::IsGate(id);
+          SDL_FPoint offset{};
+          if (isGate) offset = gateOffset(id);
+          else if (isBuilding && !memory) EntityRenderer::ArtOffset(m_registry, root, offset.x, offset.y);
+          const float x = origin.x + offset.x, y = origin.y + offset.y;
           const float depth = m_camera.depth(x, y);
           const float dist = m_camera.distance(x, y, Ground::HeightPx(m_grid, x, y) / pixelsPerTile);
           const bool isBridge = m_anchorBuildings && pov_bridges::isBridge(id);
-          if (dist < (isBridge ? -2.0f : 0.45f) || depth > range ||
+          // У арки или стены центр может остаться за камерой раньше видимых граней.
+          const bool isWall = m_anchorBuildings && isBuilding && ECS::Walls::IsWall(id);
+          const float nearLimit = isGate ? -3.0f : isBridge ? -2.0f : isWall ? -1.0f : 0.45f;
+          if (dist < nearLimit || depth > range ||
               std::abs(m_camera.side(x, y)) > dist + 4.0f) return;
 
           // Смещения в исходной изометрии нужны только для плоского варианта.
@@ -861,12 +879,11 @@ namespace Rendering
                            isBuilding ? id : -1, enableSmoothing});
         });
         if (!cliffs.empty() && !drawCliffs(renderer, cliffLayer)) return false;
-        // Настил лежит под юнитами. При взгляде сбоку глубина центров одинакова,
-        // поэтому порядок стыкующихся пролётов задаёт расстояние до камеры.
-        auto objects = items.begin();
+        // Настил лежит под юнитами. Стены и ворота перекрывают юнитов в общем
+        // порядке. При равной глубине секций ближняя должна закрывать торец дальней.
         if (m_anchorBuildings)
         {
-          objects = std::partition(items.begin(), items.end(), [](const Item& item)
+          const auto objects = std::partition(items.begin(), items.end(), [](const Item& item)
           {
             return pov_bridges::isBridge(item.m_structure);
           });
@@ -875,12 +892,15 @@ namespace Rendering
             const float dx = item.m_x - m_camera.m_eye.x, dy = item.m_y - m_camera.m_eye.y;
             return dx * dx + dy * dy;
           };
-          std::sort(items.begin(), objects, [&](const Item& a, const Item& b)
+          const auto byDistance = [&](const Item& a, const Item& b)
           {
-            return distanceSquared(a) > distanceSquared(b);
-          });
+            const float da = distanceSquared(a), db = distanceSquared(b);
+            return da != db ? da > db : farther(a, b);
+          };
+          std::sort(items.begin(), objects, byDistance);
+          std::sort(objects, items.end(), byDistance);
         }
-        std::sort(objects, items.end(), farther);
+        else std::sort(items.begin(), items.end(), farther);
         const auto at = position(m_registry.get<components::Transform>(m_unit), m_alpha);
         const float subjectDepth = m_camera.depth(at.x, at.y);
         for (std::size_t i = 0; i < items.size();)
@@ -1216,11 +1236,14 @@ namespace Rendering
       float lift = sprite.lift_px / pixelsPerTile;
       if (focus != entt::null)
       {
-        float ox, oy;
-        EntityRenderer::ArtOffset(registry, focus, ox, oy);
-        at.x += ox;
-        at.y += oy;
-        if (const auto* identity = registry.try_get<components::Identity>(focus))
+        const auto* identity = registry.try_get<components::Identity>(focus);
+        SDL_FPoint offset{};
+        if (m_anchorBuildings && identity && ECS::Walls::IsGate(identity->unit_id))
+          offset = gateOffset(identity->unit_id);
+        else EntityRenderer::ArtOffset(registry, focus, offset.x, offset.y);
+        at.x += offset.x;
+        at.y += offset.y;
+        if (identity)
         {
           const auto* owner = registry.try_get<components::Owner>(focus);
           const int art = owner ? ECS::Players::ArtOf(registry, owner->player_id, identity->unit_id) : identity->unit_id;
