@@ -29,24 +29,71 @@ function Invoke-Logged {
 }
 
 $packages = @(
-  @('SDL2-devel-2.32.10-mingw.tar.gz', '83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2', 'SDL2-2.32.10'),
-  @('freetype-2.13.3.tar.xz', '0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289', 'freetype-2.13.3'),
-  @('win-iconv-0.0.10.tar.gz', '58493387c7c9c70d61e711ec2feec5db0a59d164556642d2b427dde4ef756bc1', 'win-iconv-0.0.10')
+  @{
+    Archive = 'SDL2-devel-2.32.10-mingw.tar.gz'
+    Uri = 'https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz'
+    Sha256 = '83a5d74012311edc3c0d40ea6faecbe57ad692aa033fa5dc273cc937e3938ff2'
+    Directory = 'SDL2-2.32.10'
+  }
+  @{
+    Archive = 'freetype-2.13.3.tar.xz'
+    Uri = 'https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz'
+    Sha256 = '0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289'
+    Directory = 'freetype-2.13.3'
+  }
+  @{
+    Archive = 'win-iconv-0.0.10.tar.gz'
+    Uri = 'https://github.com/win-iconv/win-iconv/archive/refs/tags/v0.0.10.tar.gz'
+    Sha256 = '58493387c7c9c70d61e711ec2feec5db0a59d164556642d2b427dde4ef756bc1'
+    Directory = 'win-iconv-0.0.10'
+  }
 )
+
+function Get-DependencyArchive
+{
+  param([hashtable]$Package)
+  $archivePath = Join-Path $downloadsRoot $Package.Archive
+  $needDownload = -not (Test-Path -LiteralPath $archivePath -PathType Leaf)
+  $path = $archivePath
+  try
+  {
+    if ($needDownload)
+    {
+      $path = Join-Path $downloadsRoot ([System.IO.Path]::GetRandomFileName())
+      Write-Host "Downloading $($Package.Archive) from $($Package.Uri)"
+      Invoke-WebRequest -Uri $Package.Uri -OutFile $path -TimeoutSec 120
+    }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $Package.Sha256)
+    {
+      throw "SHA-256 mismatch for $archivePath. Check the source and remove any invalid cached archive before retrying."
+    }
+    if ($needDownload)
+    {
+      [System.IO.File]::Move($path, $archivePath)
+    }
+    return $archivePath
+  }
+  finally
+  {
+    if ($needDownload -and (Test-Path -LiteralPath $path))
+    {
+      Remove-Item -LiteralPath $path
+    }
+  }
+}
 
 $previousPath = $env:PATH
 $previousMake = $env:MAKE
 try {
   $env:PATH = (Join-Path $MingwRoot 'bin') + ';' + $previousPath
   $env:MAKE = $makePath.Replace('\', '/')
-  New-Item -ItemType Directory -Force -Path $depsRoot, $prefixRoot, $logsRoot | Out-Null
-  foreach ($package in $packages) {
-    $archivePath = Join-Path $downloadsRoot $package[0]
-    if ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ine $package[1]) {
-      throw "Archive checksum mismatch: $archivePath"
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $depsRoot $package[2]))) {
-      Invoke-Logged -Name ('unpack-' + $package[2]) -Program $cmakePath -Arguments @('-E', 'chdir', $depsRoot, $cmakePath, '-E', 'tar', 'xf', $archivePath)
+  New-Item -ItemType Directory -Force -Path $downloadsRoot, $depsRoot, $prefixRoot, $logsRoot | Out-Null
+  foreach ($package in $packages)
+  {
+    $archivePath = Get-DependencyArchive -Package $package
+    if (-not (Test-Path -LiteralPath (Join-Path $depsRoot $package.Directory)))
+    {
+      Invoke-Logged -Name ('unpack-' + $package.Directory) -Program $cmakePath -Arguments @('-E', 'chdir', $depsRoot, $cmakePath, '-E', 'tar', 'xf', $archivePath)
     }
   }
 

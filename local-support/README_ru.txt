@@ -12,28 +12,41 @@ PowerShell (выполнять только для нового клона, не
   New-Item -ItemType Directory OpenAoK-build-support
   Copy-Item OpenAoK-source\local-support\* OpenAoK-build-support
   Copy-Item OpenAoK-source\local-support\Play-OpenAoK.cmd .
-  New-Item -ItemType Directory OpenAoK-build-support\downloads, OpenAoK-build-support\logs, OpenAoK-build-support\captures
+  New-Item -ItemType Directory OpenAoK-build-support\captures
 
 Сборка
-  Использовались PowerShell 7, Python 3.11, CMake 3.26.4, Ninja 1.12.1,
-  GCC 12.1.0 MinGW-w64 и zlib из MinGW. Нужен C++20.
+  Для сборки движка и dump_dat нужны PowerShell 7, CMake в PATH, Ninja
+  и 64-разрядный MinGW-w64 с gcc, g++ (C++20), mingw32-make и zlib.
+  Проверенные версии — CMake 3.26.4, Ninja 1.12.1 и GCC 12.1.0.
+  Если используете MSYS2 MINGW64, установите пакеты в терминале MSYS2.
+
+  pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-make mingw-w64-x86_64-zlib
+
   По умолчанию MinGW находится в C:\msys64\mingw64, а Ninja — в составе
   Visual Studio 2022 Community. При другом расположении передайте параметры
-  -MingwRoot и -NinjaPath скрипту Build-Native.ps1. CMake и Python нужны в PATH.
-
-  В OpenAoK-build-support\downloads поместите три архива:
-  SDL2-devel-2.32.10-mingw.tar.gz
-    https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
-  freetype-2.13.3.tar.xz
-    https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
-  win-iconv-0.0.10.tar.gz
-    https://github.com/win-iconv/win-iconv/archive/refs/tags/v0.0.10.tar.gz
-    Последний файл сохраните именно под указанным именем.
-  Скрипт проверяет их SHA-256 перед распаковкой; значения находятся в скрипте.
+  -MingwRoot и -NinjaPath скрипту Build-Native.ps1. Запускайте скопированный
+  скрипт из общей родительской папки в PowerShell 7.
 
   .\OpenAoK-build-support\Build-Native.ps1 -Jobs 8
 
+  Скрипт создаёт OpenAoK-build-support\downloads и скачивает только
+  недостающие архивы. Для первой сборки нужен интернет. Для сборки без сети
+  заранее положите в эту папку три файла с указанными именами.
+  SDL2-devel-2.32.10-mingw.tar.gz
+  freetype-2.13.3.tar.xz
+  win-iconv-0.0.10.tar.gz
+
+  Адреса и SHA-256 указаны в Build-Native.ps1. Скрипт проверяет каждый архив
+  при каждом запуске до распаковки. При несовпадении SHA-256 сборка остановится.
+  Проверьте источник и удалите повреждённый архив из downloads, чтобы при
+  следующем запуске скрипт скачал его заново.
+
+  Результат в OpenAoK-source\build — OpenAoK.exe, SDL2.dll и data-tools\dump_dat.exe.
+  Для сборки не нужны игровые данные, тестовые сохранения и повторы из
+  gorynych\artifacts и transport\artifacts.
+
 Данные и запуск
+  Для подготовки данных добавьте Python 3.11 или новее в PATH.
   Собственные файлы установленной The Age of Kings (1999, VER 5.7, 13 цивилизаций)
   поместите в OpenAoK-source\original_game_1999\GAME, включая Data,
   LANGUAGE.dll и empires2.exe. Утилита проверяет нужные файлы и использует

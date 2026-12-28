@@ -12,28 +12,40 @@ commands (only for a new clone, never over an active project):
   New-Item -ItemType Directory OpenAoK-build-support
   Copy-Item OpenAoK-source\local-support\* OpenAoK-build-support
   Copy-Item OpenAoK-source\local-support\Play-OpenAoK.cmd .
-  New-Item -ItemType Directory OpenAoK-build-support\downloads, OpenAoK-build-support\logs, OpenAoK-build-support\captures
+  New-Item -ItemType Directory OpenAoK-build-support\captures
 
 Building
-  The verified tools were PowerShell 7, Python 3.11, CMake 3.26.4, Ninja 1.12.1,
-  GCC 12.1.0 MinGW-w64, and zlib from MinGW. C++20 is required.
+  Building the engine and dump_dat requires PowerShell 7, CMake in PATH,
+  Ninja and 64-bit MinGW-w64 with gcc, g++ (C++20), mingw32-make and zlib.
+  The verified versions were CMake 3.26.4, Ninja 1.12.1 and GCC 12.1.0.
+  If you use MSYS2 MINGW64, install these packages in the MSYS2 terminal.
+
+  pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-make mingw-w64-x86_64-zlib
+
   MinGW defaults to C:\msys64\mingw64, and Ninja to the copy included with
   Visual Studio 2022 Community. For other locations, pass -MingwRoot
-  and -NinjaPath to Build-Native.ps1. CMake and Python must be in PATH.
-
-  Place these three archives in OpenAoK-build-support\downloads:
-  SDL2-devel-2.32.10-mingw.tar.gz
-    https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
-  freetype-2.13.3.tar.xz
-    https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
-  win-iconv-0.0.10.tar.gz
-    https://github.com/win-iconv/win-iconv/archive/refs/tags/v0.0.10.tar.gz
-    Save the last file under exactly the name shown.
-  The script checks their SHA-256 hashes before extraction; the hashes are in it.
+  and -NinjaPath to Build-Native.ps1. Run the copied script from the common
+  parent directory in PowerShell 7.
 
   .\OpenAoK-build-support\Build-Native.ps1 -Jobs 8
 
+  The script creates OpenAoK-build-support\downloads and downloads only
+  missing archives. The first build needs internet access unless you place
+  these three files in that directory beforehand using the names below.
+  SDL2-devel-2.32.10-mingw.tar.gz
+  freetype-2.13.3.tar.xz
+  win-iconv-0.0.10.tar.gz
+
+  Build-Native.ps1 lists the URLs and SHA-256 hashes. It checks each archive
+  on every run before extraction and stops on a mismatch. Check the source
+  and remove the invalid archive from downloads to fetch it again on the next run.
+
+  The build produces OpenAoK.exe, SDL2.dll and data-tools\dump_dat.exe in
+  OpenAoK-source\build. It requires no game data or test saves and replays
+  from gorynych\artifacts or transport\artifacts.
+
 Data and launch
+  To prepare the game data, add Python 3.11 or later to PATH.
   Put your own installed The Age of Kings files (1999, VER 5.7, 13 civilizations)
   in OpenAoK-source\original_game_1999\GAME, including Data,
   LANGUAGE.dll, and empires2.exe. The tool checks the required files and uses
